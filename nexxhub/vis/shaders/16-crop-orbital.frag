@@ -37,9 +37,19 @@ void mainImage(out vec4 c, in vec2 p) {
     nvAA = 0.0027 / gZoom;
     float nd = iStory.x >= 0.5 ? clamp(iStory.x, 1.0, 97.0) : 7.0;
 
+    /* macro camera: every 18 s the view pushes in toward a different jewel
+       region, holds, then pulls back; the target advances on a golden angle */
+    float zc = fract(t / 18.0);
+    float zenv = smoothstep(0.0, 0.12, zc) * (1.0 - smoothstep(0.45, 0.65, zc));
+    float zcyc = floor(t / 18.0);
+    vec2 ztgt = 0.26 * vec2(cos(zcyc * 2.3999632 + 0.9),
+                            sin(zcyc * 2.3999632 + 0.9));
+    float zmacro = 1.0 + 0.60 * zenv;
+    vec2 cuv = ztgt * zenv + uv / zmacro;
+
     /* camera: a slow screen turn and a gentle tilt that squashes y */
     float camA = t * 0.03;
-    vec2 q = mat2(cos(camA), -sin(camA), sin(camA), cos(camA)) * (uv / (0.55 * gZoom));
+    vec2 q = mat2(cos(camA), -sin(camA), sin(camA), cos(camA)) * (cuv / (0.55 * gZoom));
     q.y /= 0.94 + 0.05 * sin(t * 0.06);
     float r = length(q);
 
@@ -74,7 +84,7 @@ void mainImage(out vec4 c, in vec2 p) {
        their inclination and turned in the screen plane */
     for (int m = 0; m < 3; m++) {
         float fm = float(m);
-        float incl = 0.38 + 0.32 * fm;
+        float incl = 0.38 + 0.32 * fm + 0.08 * sin(t * 0.04 + fm * 2.1);
         float ci = cos(incl);
         float Rr = (0.52 + 0.15 * fm + 0.05 * bass) * gZoom;
         float rot = (mod(fm, 2.0) < 0.5 ? 1.0 : -1.0) * t * (0.045 + 0.015 * fm) + 0.6 * fm;
@@ -129,17 +139,21 @@ void mainImage(out vec4 c, in vec2 p) {
     }
 
     /* satellites on inclined orbits: position, depth, size, brightness */
-    float count = 5.0 + clamp(floor(nd / 4.0), 0.0, 7.0);
-    for (int j = 0; j < 12; j++) {
+    float count = 3.0 + clamp(floor(nd / 8.0), 0.0, 3.0);
+    for (int j = 0; j < 6; j++) {
         float fj = float(j);
         if (fj >= count) continue;
         float incl = 0.22 + 0.55 * fract(fj * 0.6180339 + 0.17);
-        float ci = cos(incl), si = sin(incl);
+        float yaw = t * (0.035 + 0.025 * fract(fj * 0.7548776 + 0.31)) + 1.3 * fj;
+        float inclT = incl + 0.22 * sin(t * 0.045 + fj * 1.7);
+        float ci = cos(inclT), si = sin(inclT);
+        vec2 qp = mat2(cos(yaw), -sin(yaw), sin(yaw), cos(yaw)) * q;
         float spd = 0.10 + 0.05 * fract(fj * 0.7548776 + 0.29);
         float dir = mod(fj, 2.0) < 0.5 ? 1.0 : -1.0;
         float phi = dir * t * spd * (1.0 + 0.15 * beat) + 6.2831853 * fj / count;
         float Rorb = (0.52 + 0.20 * fract(fj * 0.381966 + 0.11) + 0.05 * bass) * gZoom;
-        vec2 pos = Rorb * vec2(cos(phi), sin(phi) * ci);
+        vec2 pb = Rorb * vec2(cos(phi), sin(phi) * ci);
+        vec2 pos = mat2(cos(yaw), sin(yaw), -sin(yaw), cos(yaw)) * pb;
         float depth = sin(phi) * si;                 /* -1 behind .. +1 front */
         float scale = 1.0 / (1.0 - 0.30 * depth);
         float rr = (0.022 + 0.014 * fract(fj * 0.6180339 + 0.5)) * scale;
@@ -147,11 +161,11 @@ void mainImage(out vec4 c, in vec2 p) {
         vec3 bc = hueShift(vec3(1.0, 0.55, 0.15),
                            6.2831853 * fract(fj * 0.6180339 + 0.1));
         /* the body's own inclined orbit, very faint */
-        float oe = length(vec2(q.x, q.y / ci)) - Rorb;
+        float oe = length(vec2(qp.x, qp.y / ci)) - Rorb;
         if (abs(oe) < 0.008)
             col += vec3(0.25, 0.45, 0.90) * nvLine(oe, 0.0010) * 0.06;
         /* comet trail behind the body, along its own ellipse */
-        vec2 ep = vec2(q.x, q.y / ci);
+        vec2 ep = vec2(qp.x, qp.y / ci);
         float oe2 = length(ep) - Rorb;
         if (abs(oe2) < 0.040) {
             vec2 edir = ep / max(length(ep), 1e-4);
@@ -172,7 +186,7 @@ void mainImage(out vec4 c, in vec2 p) {
         }
         /* a precious little ring around the larger bodies */
         if (rr > 0.030) {
-            vec2 rp = q - pos;
+            vec2 rp = qp - pb;
             rp.y /= 0.55;
             float rd = length(rp) - rr * 1.8;
             if (abs(rd) < rr * 0.6)
