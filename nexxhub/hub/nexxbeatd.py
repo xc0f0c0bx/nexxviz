@@ -17,6 +17,7 @@ own 0x40 flag, so the 5 s post-stop hold never invents beats.
 from __future__ import annotations
 
 import os
+import json
 import select
 import socket
 import sys
@@ -87,6 +88,13 @@ def format_state(source: int, deck_display: int, bpm: float, phase: float,
         f"{source} {deck_display} {bpm:.2f} {phase:.4f} {confidence:.2f} "
         f"{1 if playing else 0} {write_mono:.3f} {track_id}\n"
     )
+
+
+def write_bytes_atomic(path: Path, data: bytes) -> None:
+    tmp = path.with_name("." + path.name + ".tmp")
+    tmp.write_bytes(data)
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, path)
 
 
 def write_state_file(path: Path, line: str) -> None:
@@ -257,6 +265,8 @@ class BeatDaemon:
         self.art = ArtCache()
         self.card = card if card is not None else CardPublisher(self.run_dir, log=self.log)
         self._idle_since: float | None = None
+        self._decks_next = 0.0
+        self._deck_art: dict[int, tuple[int, int]] = {}
 
     # ----------------------------------------------------------------- data
     def handle_datagram(self, pkt: bytes, src_ip: str, t: float) -> None:
@@ -375,6 +385,37 @@ class BeatDaemon:
                 self.log(f"following deck {sel[1]}")
         write_state_file(self.run_dir / "beat", line)
         self.update_card(t)
+        self.write_decks(t)
+
+    DECKS_PERIOD_S = 0.5
+
+    def write_decks(self, t: float) -> None:
+        """All decks for multi-deck displays (nexx-opusquad corner cards): decks.json + art-<deck>.jpg."""
+        if t < self._decks_next:
+            return
+        self._decks_next = t + self.DECKS_PERIOD_S
+        out = []
+        for d in sorted(self.decks.values(), key=lambda d: d.deck):
+            s = d.status
+            if s is None:
+                continue
+            art = self.art.get(s.deck, s.track_id)
+            art_name = None
+            if art:
+                art_name = f"art-{s.deck_display}.jpg"
+                sig = (s.track_id, len(art))
+                if self._deck_art.get(s.deck_display) != sig:
+                    write_bytes_atomic(self.run_dir / art_name, art)
+                    self._deck_art[s.deck_display] = sig
+            out.append({
+                "deck": s.deck_display, "track_id": s.track_id, "playing": bool(s.playing),
+                "master": bool(s.master), "on_air": bool(s.on_air), "bpm": round(s.bpm_eff, 2),
+                "pitch": round(pitch_percent(s.pitch_raw), 2), "age": round(t - d.last_t, 2),
+                "last_playing_age": None if d.last_playing_t is None else round(t - d.last_playing_t, 2),
+                "art": art_name,
+            })
+        write_bytes_atomic(self.run_dir / "decks.json",
+                           json.dumps({"t": time.time(), "decks": out}).encode())
 
     # ----------------------------------------------------------------- loop
     def _drain(self, sock: socket.socket) -> None:

@@ -1,3 +1,4 @@
+import json
 import os
 import tempfile
 import threading
@@ -375,6 +376,37 @@ class TestFormat(unittest.TestCase):
             nb.format_state(0, 0, 0.0, 0.0, 0.0, False, 1.0, 0),
             "0 0 0.00 0.0000 0.00 0 1.000 0\n",
         )
+
+
+class TestDecksFile(DaemonCase):
+    def test_all_decks_written(self):
+        self.d.handle_status(status(9, playing=True, master=True, track=11), 1.0)
+        self.d.handle_status(status(10, playing=True, on_air=True, track=22), 1.0)
+        self.d.write_decks(1.1)
+        data = json.loads((Path(self.td.name) / "decks.json").read_text())
+        self.assertEqual([(x["deck"], x["track_id"], x["playing"]) for x in data["decks"]],
+                         [(1, 11, True), (2, 22, True)])
+        self.assertTrue(data["decks"][0]["master"])
+        self.assertTrue(data["decks"][1]["on_air"])
+
+    def test_throttled_to_period(self):
+        self.d.handle_status(status(9, playing=True, track=11), 1.0)
+        self.d.write_decks(1.0)
+        p = Path(self.td.name) / "decks.json"
+        first = p.read_text()
+        self.d.handle_status(status(9, playing=True, track=12), 1.1)
+        self.d.write_decks(1.2)
+        self.assertEqual(p.read_text(), first)
+        self.d.write_decks(1.6)
+        self.assertIn('"track_id": 12', p.read_text())
+
+    def test_art_written_per_deck(self):
+        self.d.handle_status(status(10, playing=True, track=22), 1.0)
+        self.d.handle_metadata(meta(10, 22, 0, 1, b"\xff\xd8JPEG"), 1.0)
+        self.d.write_decks(1.1)
+        self.assertEqual((Path(self.td.name) / "art-2.jpg").read_bytes(), b"\xff\xd8JPEG")
+        data = json.loads((Path(self.td.name) / "decks.json").read_text())
+        self.assertEqual(data["decks"][0]["art"], "art-2.jpg")
 
 
 if __name__ == "__main__":

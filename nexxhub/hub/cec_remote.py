@@ -75,6 +75,10 @@ CEC_ADAP_G_PHYS_ADDR = _ioc(2, 1, 2)
 CEC_TRANSMIT = _ioc(3, 5, struct.calcsize(MSG_FMT))
 CEC_RECEIVE = _ioc(3, 6, struct.calcsize(MSG_FMT))
 CEC_S_MODE = _ioc(1, 9, 4)
+# struct cec_event: u64 ts, u32 event, u32 flags, union { ...; u32 raw[16] } -> 80 bytes
+EVENT_FMT = "<QII64s"
+CEC_DQEVENT = _ioc(3, 7, struct.calcsize(EVENT_FMT))
+CEC_EVENT_STATE_CHANGE, CEC_EVENT_LOST_MSGS = 1, 2
 MODE_INITIATOR_FOLLOWER = 0x01 | 0x10   # non-exclusive: cec-volume follows the same adapter
 
 
@@ -192,13 +196,44 @@ class Bridge:
             if (frame[4] << 8 | frame[5]) != self.phys_addr():
                 self.active = False
 
+    def drain_events(self) -> int:
+        """Dequeue every pending CEC event (they keep POLLPRI set until dequeued). Returns how many."""
+        n = 0
+        while True:
+            buf = bytearray(struct.calcsize(EVENT_FMT))
+            try:
+                fcntl.ioctl(self.fd, CEC_DQEVENT, buf)
+            except BlockingIOError:
+                return n
+            except OSError as e:
+                if e.errno == 11:                  # EAGAIN: no more events
+                    return n
+                log(f"dqevent failed: {e}")
+                if e.errno == 19:                  # ENODEV: adapter gone, let systemd restart us
+                    sys.exit(1)
+                return n
+            n += 1
+            _ts, event, _flags, raw = struct.unpack(EVENT_FMT, bytes(buf))
+            if event == CEC_EVENT_STATE_CHANGE:
+                pa = struct.unpack_from("<H", raw)[0]
+                log(f"adapter state change, phys addr 0x{pa:04x}")
+                if self.active and pa != 0xFFFF:
+                    self.announce(wake_tv=False)   # new address while we are the source: tell the TV again
+            elif event == CEC_EVENT_LOST_MSGS:
+                log(f"lost {struct.unpack_from('<I', raw)[0]} CEC messages")
+
     def run(self) -> None:
         log(f"cec-remote on {DEV}, phys addr 0x{self.phys_addr():04x}")
         poller = select.poll()
         poller.register(self.fd, select.POLLIN | select.POLLPRI)
         while True:
-            for _fd, _ev in poller.poll(100):
-                while True:
+            for _fd, ev in poller.poll(100):
+                if ev & (select.POLLERR | select.POLLHUP | select.POLLNVAL):
+                    log(f"adapter error (poll 0x{ev:x}), exiting for a restart")
+                    sys.exit(1)
+                if ev & select.POLLPRI:
+                    self.drain_events()
+                while ev & select.POLLIN:
                     buf = bytearray(pack_msg(b""))
                     try:
                         fcntl.ioctl(self.fd, CEC_RECEIVE, buf)
