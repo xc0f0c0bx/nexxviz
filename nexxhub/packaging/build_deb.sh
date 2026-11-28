@@ -5,7 +5,7 @@ set -eu
 
 SRC=${SRC:-$HOME/src/nexxhub}
 PKG=nexxhub-visualizer
-VER=0.5.38
+VER=0.5.39
 ROOT=${ROOT:-/tmp/$PKG-$VER}
 DEB=/tmp/${PKG}_${VER}_arm64.deb
 REPO=${REPO:-/srv/nexxvis-repo}
@@ -25,18 +25,19 @@ fi
 for f in nexxbeatd.py djl_protocol.py beatclock.py card.py evolve.py webui.py nowplaying.py embed.js template_prior.py story.py; do
     install -m644 "$SRC/hub/$f" "$ROOT/usr/local/lib/nexxhub/$f"
 done
+install -m755 "$SRC/packaging/webui-hook.sh" "$ROOT/usr/local/lib/nexxhub/webui-hook.sh"
 for u in nexxbeatd.service nexx-genome.service nexxvisualizer-web.service nexx-visualizer.service nexx-story.service; do
     install -m644 "$SRC/units/$u" "$ROOT/etc/systemd/system/$u"
 done
 install -m644 "$SRC/units/nexxvisualizer.nginx" \
     "$ROOT/etc/nginx/hifiberry-api.d/nexxvisualizer.nginx"
 cat > "$ROOT/etc/configserver/conf.d/nexxvis.json" <<'EOF'
-{"systemd": {"nexxbeatd": "all", "nexx-genome": "all", "nexxvisualizer-web": "all", "nexx-visualizer": "all"}}
+{"systemd": {"nexxbeatd": "all", "nexx-genome": "all", "nexxvisualizer-web": "all", "nexx-visualizer": "all", "nexx-story": "all"}}
 EOF
 
 cat > "$ROOT/DEBIAN/control" <<'EOF'
 Package: nexxhub-visualizer
-Version: 0.5.38
+Version: 0.5.39
 Architecture: arm64
 Maintainer: nexxxen <cxfxcxb@localhost>
 Depends: python3, python3-pil, nginx
@@ -51,9 +52,23 @@ XB-Extension-Category: tool
 XB-Extension-Needs-Reboot: no
 EOF
 
+# hifiberry-webui replaces index.html on every upgrade, which drops the
+# selector card's script tag. This file trigger makes dpkg call our postinst
+# with "triggered" whenever any package installs or removes that file.
+cat > "$ROOT/DEBIAN/triggers" <<'EOF'
+interest-noawait /usr/share/hifiberry/webui/index.html
+EOF
+
 cat > "$ROOT/DEBIAN/postinst" <<'EOF'
 #!/bin/sh
 set -e
+HOOK=/usr/local/lib/nexxhub/webui-hook.sh
+if [ "$1" = triggered ]; then
+    # Only re-add the card. Never restart services and never fail here: this
+    # runs inside someone else's apt transaction (a web UI upgrade).
+    sh "$HOOK" add /visualizer/embed.js || true
+    exit 0
+fi
 install -d -o cxfxcxb -g cxfxcxb /var/lib/nexxhub
 systemctl daemon-reload || true
 systemctl enable nexxbeatd nexx-genome nexxvisualizer-web nexx-story >/dev/null 2>&1 || true
@@ -62,20 +77,17 @@ if command -v nginx >/dev/null 2>&1; then
     nginx -t >/dev/null 2>&1 && systemctl reload nginx >/dev/null 2>&1 || true
 fi
 systemctl is-active --quiet nexx-visualizer && systemctl restart nexx-visualizer || true
-INDEX=/usr/share/hifiberry/webui/index.html
-if [ -f "$INDEX" ] && ! grep -q "/visualizer/embed.js" "$INDEX"; then
-    cp -a "$INDEX" "$INDEX.before-nexxvis" 2>/dev/null || true
-    if grep -q "</body>" "$INDEX"; then
-        sed -i 's#</body>#<script src="/visualizer/embed.js" defer></script></body>#' "$INDEX"
-    else
-        printf '\n<script src="/visualizer/embed.js" defer></script>\n' >> "$INDEX"
-    fi
-fi
+sh "$HOOK" add /visualizer/embed.js || true
 exit 0
 EOF
 cat > "$ROOT/DEBIAN/prerm" <<'EOF'
 #!/bin/sh
 set -e
+# Strip the card's tag only on a real removal; an upgrade keeps it. The hook
+# script is still on disk here, which it no longer is in postrm.
+if [ "$1" = remove ]; then
+    sh /usr/local/lib/nexxhub/webui-hook.sh remove /visualizer/embed.js || true
+fi
 systemctl stop nexxbeatd nexx-genome nexxvisualizer-web nexx-story 2>/dev/null || true
 systemctl disable nexxbeatd nexx-genome nexxvisualizer-web nexx-story 2>/dev/null || true
 exit 0

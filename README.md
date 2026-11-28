@@ -28,6 +28,13 @@ The visualizer reads `/run/nexxbeat/spectrum` and `/run/nexxbeat/story` and
 renders to the HDMI TV through DRM. Services: `nexxbeatd`, `nexx-genome`,
 `nexx-story`, `nexx-visualizer`, `nexxvisualizer-web`.
 
+The package is a HiFiBerryOS extension: it shows on the web UI's Extensions
+page, and it adds the Visualizer card to Settings -> Display with a script tag
+in the web UI's `index.html`. `hifiberry-webui` replaces that file on every
+upgrade, so the package declares a dpkg file trigger on it and puts the tag
+back automatically (`packaging/webui-hook.sh`, tested by
+`sh packaging/test_webui_hook.sh`). Removing the package takes the tag out.
+
 ## macOS
 
 ```sh
