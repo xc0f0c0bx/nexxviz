@@ -377,6 +377,9 @@ static void bake_dyn(int n) {
 static pthread_mutex_t a_mtx = PTHREAD_MUTEX_INITIALIZER;
 static float a_ring[FFT_N];      /* mono, most recent FFT_N samples */
 static int a_pos = 0;
+#define ST_N 1024
+static float a_ringL[ST_N], a_ringR[ST_N];   /* per channel, for the stereo levels */
+static int a_spos = 0;
 static double a_last = 0;        /* time of last received block */
 
 static void *audio_thread(void *arg) {
@@ -396,6 +399,8 @@ static void *audio_thread(void *arg) {
             for (size_t i = 0; i < n; i++) {
                 a_ring[a_pos] = 0.5f * (buf[2 * i] + buf[2 * i + 1]);
                 a_pos = (a_pos + 1) & (FFT_N - 1);
+                a_ringL[a_spos] = buf[2 * i]; a_ringR[a_spos] = buf[2 * i + 1];
+                a_spos = (a_spos + 1) & (ST_N - 1);
             }
             a_last = now_s();
             pthread_mutex_unlock(&a_mtx);
@@ -441,6 +446,8 @@ typedef struct {
     /* eight perceptual bands + detected elements */
     float band8[8], band8_agc[8], band8_prev[8], band8_level[8], band8_flux[8];
     float elem[4];   /* kick, snare, hat, vocal */
+    float stereo[4]; /* mid L, mid R, high L, high R */
+    float st_agc[2]; /* one shared reference per band, so L/R keep their ratio */
 } Analysis;
 
 static void analysis_init(Analysis *A) {
@@ -470,7 +477,48 @@ static void analysis_init(Analysis *A) {
                      : f < 6000.0f ? 6 : 7;
     }
     for (int i = 0; i < 4; i++) A->agc[i] = 0.05f;
+    A->st_agc[0] = A->st_agc[1] = 1e-4f;
     for (int i = 0; i < 8; i++) A->band8_agc[i] = 0.05f;
+}
+
+/* Per-channel mid (250..1200 Hz) and high (3..9 kHz) levels, the rekordbox
+   3-band edges, from one 1024-point FFT per channel. Left and right share
+   one slow AGC per band: separate ones would normalise each side to itself
+   and erase the stereo difference. */
+static void analysis_stereo(Analysis *A, const float *l, const float *r, int stale, float dt) {
+    static float re[ST_N], im[ST_N], win[ST_N];
+    static int have_win = 0;
+    if (!have_win) {
+        for (int i = 0; i < ST_N; i++) win[i] = 0.5f - 0.5f * cosf(2.0f * (float)M_PI * i / (ST_N - 1));
+        have_win = 1;
+    }
+    const float hz = 48000.0f / ST_N;
+    float e[2][2];
+    for (int ch = 0; ch < 2; ch++) {
+        const float *x = ch ? r : l;
+        for (int i = 0; i < ST_N; i++) { re[i] = stale ? 0 : x[i] * win[i]; im[i] = 0; }
+        fft(re, im, ST_N);
+        float pm = 0, ph = 0; int nm = 0, nh = 0;
+        for (int k = 1; k < ST_N / 2; k++) {
+            float f = k * hz, pw = re[k] * re[k] + im[k] * im[k];
+            if (f >= 250.0f && f < 1200.0f) { pm += pw; nm++; }
+            if (f >= 3000.0f && f < 9000.0f) { ph += pw; nh++; }
+        }
+        e[0][ch] = sqrtf(pm / (nm ? nm : 1));
+        e[1][ch] = sqrtf(ph / (nh ? nh : 1));
+    }
+    float attack = 1.0f - expf(-dt / 0.03f), release = 1.0f - expf(-dt / 0.25f);
+    for (int b = 0; b < 2; b++) {
+        float m = e[b][0] > e[b][1] ? e[b][0] : e[b][1];
+        float target = m > A->st_agc[b] ? m : A->st_agc[b] * (1.0f - dt / 20.0f);
+        A->st_agc[b] = target < 1e-4f ? 1e-4f : target;
+        for (int ch = 0; ch < 2; ch++) {
+            float v = sqrtf(e[b][ch] / A->st_agc[b]);
+            if (v > 1.0f) v = 1.0f;
+            float *lv = &A->stereo[b * 2 + ch];
+            *lv += (v - *lv) * (v > *lv ? attack : release);
+        }
+    }
 }
 
 static int analysis_update(Analysis *A, float dt) {
@@ -478,9 +526,15 @@ static int analysis_update(Analysis *A, float dt) {
     double last;
     pthread_mutex_lock(&a_mtx);
     for (int i = 0; i < FFT_N; i++) mono[i] = a_ring[(a_pos + i) & (FFT_N - 1)];
+    static float st_l[ST_N], st_r[ST_N];
+    for (int i = 0; i < ST_N; i++) {
+        st_l[i] = a_ringL[(a_spos + i) & (ST_N - 1)];
+        st_r[i] = a_ringR[(a_spos + i) & (ST_N - 1)];
+    }
     last = a_last;
     pthread_mutex_unlock(&a_mtx);
     int stale = (now_s() - last) > 0.5;        /* no audio flowing -> decay to silence */
+    analysis_stereo(A, st_l, st_r, stale, dt);
     for (int i = 0; i < FFT_N; i++) { re[i] = stale ? 0 : mono[i] * A->window[i]; im[i] = 0; }
     fft(re, im, FFT_N);
     for (int k = 0; k < BD_MAX_BINS; k++) {
@@ -559,7 +613,7 @@ static int analysis_update(Analysis *A, float dt) {
    frame rate.  File I/O and FFT work stay off the render thread. */
 typedef struct {
     float spec[BINS], wave[BINS];
-    float level[4], band8[8], elem[4];
+    float level[4], band8[8], elem[4], stereo[4];
     BeatDetector bd;
     int stale;
 } AnalysisSnap;
@@ -591,6 +645,7 @@ static void *analysis_thread(void *arg) {
         memcpy(g_snap.level, g_an.level, sizeof g_snap.level);
         memcpy(g_snap.band8, g_an.band8_level, sizeof g_snap.band8);
         memcpy(g_snap.elem, g_an.elem, sizeof g_snap.elem);
+        memcpy(g_snap.stereo, g_an.stereo, sizeof g_snap.stereo);
         g_snap.bd = g_bd;
         g_snap.stale = stale;
         pthread_mutex_unlock(&g_snap_mtx);
@@ -781,6 +836,8 @@ static const char *FS_HEAD =
     "uniform vec4 iBandA; /* sub, kick, low-mid, mid */\n"
     "uniform vec4 iBandB; /* high-mid, presence, brilliance, air */\n"
     "uniform float iHue;\n"
+    "uniform vec4 iStereo; /* mid L, mid R, high L, high R */\n"
+    "uniform vec4 iBar; /* bar phase, phrase phase, beats mod 1024, beat source live */\n"
     "out vec4 nv_FragColor;\n"
     "#line 1\n";
 static const char *FS_TAIL =
@@ -845,7 +902,7 @@ static char *read_file(const char *path) {
     b[n] = 0; fclose(f); return b;
 }
 
-typedef struct { char name[256]; GLuint prog; GLint uRes, uTime, uDt, uFrame, uCh0, uCh1, uCh2, uCh3, uCh4, uCh5, uCh6, uCh7, uCh8, uCh9, uLevel, uRect, uBeat, uBPM, uCoverA, uCoverB, uGenomeA, uGenomeB, uHue, uEntropy, uElements, uBandA, uBandB, uStory, uSO; float scale; } Viz;
+typedef struct { char name[256]; GLuint prog; GLint uRes, uTime, uDt, uFrame, uCh0, uCh1, uCh2, uCh3, uCh4, uCh5, uCh6, uCh7, uCh8, uCh9, uLevel, uRect, uBeat, uBPM, uCoverA, uCoverB, uGenomeA, uGenomeB, uHue, uEntropy, uStereo, uBar, uElements, uBandA, uBandB, uStory, uSO; float scale; } Viz;
 static Viz g_viz[MAX_SHADERS];
 static int g_nviz = 0;
 
@@ -901,6 +958,8 @@ static void load_shaders(const char *dir) {
         v->uStory = glGetUniformLocation(p, "iStory");
         v->uSO = glGetUniformLocation(p, "iSO");
         v->uElements = glGetUniformLocation(p, "iElements");
+        v->uStereo = glGetUniformLocation(p, "iStereo");
+        v->uBar = glGetUniformLocation(p, "iBar");
         v->uBandA = glGetUniformLocation(p, "iBandA");
         v->uBandB = glGetUniformLocation(p, "iBandB");
         fprintf(stderr, "nexxvis: loaded %s\n", names[i]);
@@ -1139,6 +1198,8 @@ int main(void) {
     static unsigned char specbuf[36];
     float sel_anim[MAX_TILES] = {0};
     double beat_log_t = 0.0;
+    /* bar/phrase clock: an unwrapped beat counter (see iBar) */
+    double bc_beats = 0.0, bc_n = 0.0, bc_prev = 0.0, bc_bpm = 120.0; int bc_live = 0;
 
     while (!g_quit) {
         if (g_reload) { g_reload = 0; load_shaders(shdir); cur = 0; shader_start = now_s(); pinned[0] = 0; pinned_idx = -1; shader_check = 0; }
@@ -1187,6 +1248,19 @@ int main(void) {
                 beat_source = 1;
             }
         }
+        /* Count beats from the phase: a drop of more than half a beat is a
+           wrap. Bar = 4 beats, phrase = 32 beats (8 bars). Audio gives no
+           downbeat, so the count is anchored at the track change; without a
+           beat source the clock free-runs at the last tempo. */
+        if (beat_source) {
+            if (!bc_live) bc_n = floor(bc_beats);
+            else if (bc_prev - beat_phase > 0.5) bc_n += 1.0;
+            else if (beat_phase - bc_prev > 0.5 && bc_n >= 1.0) bc_n -= 1.0;
+            bc_prev = beat_phase; bc_beats = bc_n + beat_phase; bc_live = 1;
+            if (beat_bpm > 1.0) bc_bpm = beat_bpm;
+        } else {
+            bc_live = 0; bc_beats += dt * bc_bpm / 60.0;
+        }
         if (beatlog && t - beat_log_t >= 1.0) {
             fprintf(stderr, "nexxvis: beat: source=%d bpm=%.1f conf=%.2f\n",
                     beat_source, beat_bpm, beat_conf);
@@ -1231,6 +1305,7 @@ int main(void) {
                 snprintf(last_trackkey, sizeof last_trackkey, "%s", tk);
                 hue_event = 1;
             }
+            if (hue_event) { bc_n = 0.0; bc_beats = bc_live ? bc_prev : 0.0; }   /* new track: bar 1 */
             if (hue_event) {
                 hue_index += 0.61803398875;
                 hue = (float)(2.0 * M_PI * fmod(hue_index, 1.0));
@@ -1399,6 +1474,9 @@ int main(void) {
             }
             glUniform4f(v->uSO, so_c, so_s, so_x, so_y);
             glUniform4f(v->uElements, S.elem[0], S.elem[1], S.elem[2], S.elem[3]);
+            glUniform4f(v->uStereo, S.stereo[0], S.stereo[1], S.stereo[2], S.stereo[3]);
+            glUniform4f(v->uBar, (float)(fmod(bc_beats, 4.0) / 4.0), (float)(fmod(bc_beats, 32.0) / 32.0),
+                        (float)fmod(bc_beats, 1024.0), bc_live ? 1.0f : 0.0f);
             glUniform4f(v->uBandA, S.band8[0], S.band8[1],
                         S.band8[2], S.band8[3]);
             glUniform4f(v->uBandB, S.band8[4], S.band8[5],
