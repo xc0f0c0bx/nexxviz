@@ -92,14 +92,28 @@ void mainImage(out vec4 c, in vec2 p) {
     float w2 = (0.10 + 0.45 * treb) * (0.30 + 0.70 * env);
     float W = 1.0 + w1 + w2;
 
-    /* v1 line stack, now a weighted modal sum */
-    float core = (exp(-abs(f0) * 32.0)
-                + w1 * exp(-abs(f1) * 34.0)
-                + w2 * exp(-abs(f2) * 30.0)) / W;
-    float halo = (exp(-abs(f0) * 9.0) + w1 * exp(-abs(f1) * 10.0)) / W;
-
-    /* physical core: distance to the base nodal set, uniform width */
+    /* physical distance to the base nodal set: |f|/|grad f|, uniform width */
     float dp = abs(G.x) / (length(G.yz) + 1e-3);
+
+    /* v1 line stack as three depth layers: treble far, mid between, base
+       near. Each nearer layer is laid "over" the farther ones, so a
+       crossing reads as one path passing in front of another instead of a
+       brighter sum. The base opacity is a band of constant width around
+       its path (from dp), wider than the lit stroke, so the paths behind
+       break off just before they pass underneath.
+       NV_DEPTH 0.0 gives back the old additive sum exactly. */
+    const float NV_DEPTH = 1.0;
+    float hb = exp(-abs(f0) * 9.0);
+    float hm = exp(-abs(f1) * 10.0);
+    float o0 = NV_DEPTH * exp(-dp * 90.0);            /* base hides what is behind */
+    float o1 = NV_DEPTH * min(1.0, 1.6 * w1 * hm);    /* mid hides the treble */
+    float core = w2 * exp(-abs(f2) * 30.0) * (1.0 - 0.30 * NV_DEPTH);
+    core = core * (1.0 - o1)
+         + w1 * exp(-abs(f1) * 34.0) * (1.0 - 0.12 * NV_DEPTH);
+    core = (core * (1.0 - o0) + exp(-abs(f0) * 32.0)) / W;
+    float halo = (w1 * hm * (1.0 - 0.12 * NV_DEPTH) * (1.0 - o0) + hb) / W;
+
+    /* physical core of the base path */
     core += exp(-dp * 420.0) * 0.25;
 
     /* sand grain, advected along the gradient on the beat */

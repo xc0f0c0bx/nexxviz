@@ -458,7 +458,13 @@ static void analysis_init(Analysis *A) {
         /* the group of each log bin never changes: precompute it so the
            frame loop does not call powf() 512 times per frame */
         float f = fmin * powf(fmax / fmin, (b + 0.5f) / BINS);
-        A->bin_band[b] = f < 150.0f ? 0 : (f < 2000.0f ? 1 : 2);
+        /* rekordbox 3-band waveform split (reverse-engineered, 7.2.19):
+           low < 300 Hz, mid 250..1200 Hz, high 3..9 kHz. The bands overlap
+           at 250..300 Hz and leave 1.2..3 kHz and > 9 kHz out, so each bin
+           carries a mask: bit 0 low, bit 1 mid, bit 2 high. */
+        A->bin_band[b] = (unsigned char)((f < 300.0f ? 1 : 0)
+                       | (f >= 250.0f && f < 1200.0f ? 2 : 0)
+                       | (f >= 3000.0f && f < 9000.0f ? 4 : 0));
         A->bin_b8[b] = f < 60.0f ? 0 : f < 120.0f ? 1 : f < 250.0f ? 2
                      : f < 500.0f ? 3 : f < 1000.0f ? 4 : f < 2500.0f ? 5
                      : f < 6000.0f ? 6 : 7;
@@ -493,8 +499,9 @@ static int analysis_update(Analysis *A, float dt) {
         v = v < 0 ? 0 : (v > 1 ? 1 : v);
         float k = v > A->spec[b] ? attack : release;
         A->spec[b] += (v - A->spec[b]) * k;
-        int bi = A->bin_band[b];
-        band[bi] += A->spec[b]; bandn[bi]++;
+        int bm = A->bin_band[b];
+        for (int bi = 0; bi < 3; bi++)
+            if (bm & (1 << bi)) { band[bi] += A->spec[b]; bandn[bi]++; }
         int bj = A->bin_b8[b];
         b8[bj] += A->spec[b]; b8n[bj]++;
     }

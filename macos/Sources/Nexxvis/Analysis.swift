@@ -57,7 +57,10 @@ final class Analyzer {
             binLo[b] = lo
             binHi[b] = hi
             let f = fmin * powf(fmax / fmin, (Float(b) + 0.5) / Float(Analyzer.bins))
-            binBand[b] = f < 150 ? 0 : (f < 2000 ? 1 : 2)
+            // rekordbox 3-band waveform split: low < 300 Hz, mid 250..1200 Hz,
+            // high 3..9 kHz, as a mask (bit 0 low, bit 1 mid, bit 2 high)
+            binBand[b] = (f < 300 ? 1 : 0) | (f >= 250 && f < 1200 ? 2 : 0)
+                       | (f >= 3000 && f < 9000 ? 4 : 0)
             binB8[b] = f < 60 ? 0 : f < 120 ? 1 : f < 250 ? 2 : f < 500 ? 3
                      : f < 1000 ? 4 : f < 2500 ? 5 : f < 6000 ? 6 : 7
         }
@@ -99,8 +102,10 @@ final class Analyzer {
             v = v < 0 ? 0 : (v > 1 ? 1 : v)
             let k = v > spec[b] ? attack : release
             spec[b] += (v - spec[b]) * k
-            band[Int(binBand[b])] += spec[b]
-            bandn[Int(binBand[b])] += 1
+            for bi in 0..<3 where binBand[b] & (1 << UInt8(bi)) != 0 {
+                band[bi] += spec[b]
+                bandn[bi] += 1
+            }
             b8[Int(binB8[b])] += spec[b]
             b8n[Int(binB8[b])] += 1
         }
