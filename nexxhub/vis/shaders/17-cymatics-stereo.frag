@@ -4,9 +4,11 @@
 // right half, each mirrored about its own centre, and both reach into the
 // middle where the bass figure overlaps them. The layers are composited in
 // depth with opacity, and the louder band comes forward (as in 08-cymatics).
+// The layers interconnect: each field bends the next, and nodes glow where
+// the paths of two layers meet.
 // Bar, phrase and tempo: all slow motion runs on the beat counter iBar.z, so
 // it follows the BPM; the first beat of a bar hits harder; a phrase (32
-// beats) builds up, then flashes and picks a new mode family.
+// beats) builds up, then flashes and picks a new mode family; the hue glides with the tempo.
 // Needs iStereo and iBar (nexxvis 0.6.3).
 // nv:scale=0.60
 //
@@ -56,8 +58,6 @@ void mainImage(out vec4 c, in vec2 p) {
     float s64 = sin(TAU * beats / 64.0), c128 = cos(TAU * beats / 128.0);
     float s32 = sin(TAU * beats / 32.0);
 
-    gA = hueShift(iCoverA, iHue + 0.35 * fam);
-    gB = hueShift(iCoverB, iHue + 0.35 * fam);
 
     /* genetic variation (evolve.py) */
     float gDens  = clamp(iGenomeA.x / 120.0, 0.35, 2.0);
@@ -73,6 +73,11 @@ void mainImage(out vec4 c, in vec2 p) {
     float midS = mix(iStereo.x, iStereo.y, side);
     float higS = mix(iStereo.z, iStereo.w, side);
     float ax = abs(uv.x);
+    /* hue: the track's hue, a slow tempo-locked glide (about 17 degrees
+       each way over 128 beats) and a small offset between the two sides */
+    float hue = iHue + 0.30 * c128 + 0.10 * sg;
+    gA = hueShift(iCoverA, hue);
+    gB = hueShift(iCoverB, hue);
     float envB = smoothstep(0.62, 0.14, ax);               /* bass: the middle */
     float envS = 0.12 + 0.88 * smoothstep(0.02, 0.42, ax); /* sides reach in */
 
@@ -97,6 +102,11 @@ void mainImage(out vec4 c, in vec2 p) {
                          -0.5 * ph + 0.5 * sg * (iStereo.y - iStereo.x));
     float f2 = nvChladni(qs + vec2(0.30, 0.0), n + 2.5 + 0.20 * gBands + 0.8 * higS,
                          m + 1.5, 0.8 * ph + 0.4 * beat);
+
+    /* interconnect: each layer's field is bent by the one before it, so
+       the three figures interlock instead of only crossing */
+    f1 += 0.28 * f0 * envB;
+    f2 += 0.28 * f1;
 
     /* layer weights; mid and high ring after the beat */
     float env = exp(-phase * 3.2);
@@ -138,8 +148,8 @@ void mainImage(out vec4 c, in vec2 p) {
     vec3 sand = mix(vec3(0.96, 0.88, 0.70), mix(gA, gB, gCol),
                     0.12 + 0.30 * gCol);
     sand *= 0.78 + 0.34 * grain;
-    vec3 tM = mix(sand, gA * 1.4 + 0.10, 0.55);
-    vec3 tH = mix(sand, gB * 1.4 + 0.10, 0.55);
+    vec3 tM = mix(sand, gA * 1.25 + 0.08, 0.50);
+    vec3 tH = mix(sand, mix(gB, vec3(1.0), 0.25) * 1.25 + 0.08, 0.50);
 
     vec3 lines = sand * c0 * (0.65 + 1.25 * beat + 0.80 * barHit)
                + tM * c1 * (1.30 + 1.10 * beat)
@@ -147,6 +157,11 @@ void mainImage(out vec4 c, in vec2 p) {
     lines += sand * hb * w0 * v0 * (0.10 + 0.25 * gGlow)
            + tM * hm * w1 * v1 * 0.12;
     lines += vec3(0.9) * spark * (c0 + c1 + c2) * 1.4;
+    /* junction nodes: a small weld of light where two layers' paths meet */
+    float j01 = hb * hm, j12 = hm * ht, j02 = hb * ht;
+    lines += (mix(sand, tM, 0.5) * j01 * j01 * w0 * w1
+            + mix(tM, tH, 0.5) * j12 * j12 * w1 * w2
+            + mix(sand, tH, 0.5) * j02 * j02 * w0 * w2) * (0.9 + 1.6 * beat);
     lines += mix(gA, gB, 0.5) * phrHit * 0.25 * (hb * w0 + hm * w1);
     lines *= gInt * (0.85 + 0.35 * build) / W;
 
