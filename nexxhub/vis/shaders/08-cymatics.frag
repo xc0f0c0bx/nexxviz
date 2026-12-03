@@ -102,7 +102,8 @@ void mainImage(out vec4 c, in vec2 p) {
        its lit stroke, so the paths behind break off just before they pass
        underneath. The order is automatic: the band with the higher level
        comes forward. s_ab is how far layer a is in front of layer b; the
-       bias keeps bass, mid, treble as the order when the bands are level.
+       bias keeps treble, mid, bass (front to back) as the order when the
+       bands are level.
        NV_DEPTH 0.0 gives back the old additive sum exactly. */
     const float NV_DEPTH = 1.0;
     float hb = exp(-abs(f0) * 9.0);
@@ -111,7 +112,7 @@ void mainImage(out vec4 c, in vec2 p) {
     float o0 = NV_DEPTH * exp(-dp * 90.0);
     float o1 = NV_DEPTH * min(1.0, 1.6 * w1 * hm);
     float o2 = NV_DEPTH * min(1.0, 1.6 * w2 * ht);
-    float p0 = bass + 0.16, p1 = mid + 0.08, p2 = treb;
+    float p0 = bass, p1 = mid + 0.08, p2 = treb + 0.16;
     float s01 = smoothstep(-0.08, 0.08, p0 - p1);
     float s02 = smoothstep(-0.08, 0.08, p0 - p2);
     float s12 = smoothstep(-0.08, 0.08, p1 - p2);
