@@ -95,26 +95,40 @@ void mainImage(out vec4 c, in vec2 p) {
     /* physical distance to the base nodal set: |f|/|grad f|, uniform width */
     float dp = abs(G.x) / (length(G.yz) + 1e-3);
 
-    /* v1 line stack as three depth layers: treble far, mid between, base
-       near. Each nearer layer is laid "over" the farther ones, so a
-       crossing reads as one path passing in front of another instead of a
-       brighter sum. The base opacity is a band of constant width around
-       its path (from dp), wider than the lit stroke, so the paths behind
-       break off just before they pass underneath.
+    /* v1 line stack as three depth layers, one per band: bass (base
+       mode), mid and treble. A nearer layer is laid "over" the farther
+       ones, so a crossing reads as one path passing in front of another
+       instead of a brighter sum. Each layer's opacity is a band wider than
+       its lit stroke, so the paths behind break off just before they pass
+       underneath. The order is automatic: the band with the higher level
+       comes forward. s_ab is how far layer a is in front of layer b; the
+       bias keeps bass, mid, treble as the order when the bands are level.
        NV_DEPTH 0.0 gives back the old additive sum exactly. */
     const float NV_DEPTH = 1.0;
     float hb = exp(-abs(f0) * 9.0);
     float hm = exp(-abs(f1) * 10.0);
-    float o0 = NV_DEPTH * exp(-dp * 90.0);            /* base hides what is behind */
-    float o1 = NV_DEPTH * min(1.0, 1.6 * w1 * hm);    /* mid hides the treble */
-    float core = w2 * exp(-abs(f2) * 30.0) * (1.0 - 0.30 * NV_DEPTH);
-    core = core * (1.0 - o1)
-         + w1 * exp(-abs(f1) * 34.0) * (1.0 - 0.12 * NV_DEPTH);
-    core = (core * (1.0 - o0) + exp(-abs(f0) * 32.0)) / W;
-    float halo = (w1 * hm * (1.0 - 0.12 * NV_DEPTH) * (1.0 - o0) + hb) / W;
+    float ht = exp(-abs(f2) * 10.0);
+    float o0 = NV_DEPTH * exp(-dp * 90.0);
+    float o1 = NV_DEPTH * min(1.0, 1.6 * w1 * hm);
+    float o2 = NV_DEPTH * min(1.0, 1.6 * w2 * ht);
+    float p0 = bass + 0.16, p1 = mid + 0.08, p2 = treb;
+    float s01 = smoothstep(-0.08, 0.08, p0 - p1);
+    float s02 = smoothstep(-0.08, 0.08, p0 - p2);
+    float s12 = smoothstep(-0.08, 0.08, p1 - p2);
+    float dimK = 0.15 * NV_DEPTH;                     /* per layer in front */
+    float v0 = (1.0 - o1 * (1.0 - s01)) * (1.0 - o2 * (1.0 - s02))
+             * (1.0 - dimK * (2.0 - s01 - s02));
+    float v1 = (1.0 - o0 * s01) * (1.0 - o2 * (1.0 - s12))
+             * (1.0 - dimK * (s01 + 1.0 - s12));
+    float v2 = (1.0 - o0 * s02) * (1.0 - o1 * s12)
+             * (1.0 - dimK * (s02 + s12));
+    float core = (exp(-abs(f0) * 32.0) * v0
+                + w1 * exp(-abs(f1) * 34.0) * v1
+                + w2 * ht * ht * ht * v2) / W;   /* = exp(-|f2|*30) */
+    float halo = (hb * v0 + w1 * hm * v1) / W;
 
     /* physical core of the base path */
-    core += exp(-dp * 420.0) * 0.25;
+    core += exp(-dp * 420.0) * 0.25 * v0;
 
     /* sand grain, advected along the gradient on the beat */
     vec2 go = G.yz / (length(G.yz) + 1e-4) * 0.0018 * (0.4 + beat);
