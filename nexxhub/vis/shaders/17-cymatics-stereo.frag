@@ -1,8 +1,8 @@
 // Cymatics Stereo — full-screen Chladni figures as three band layers.
 // Bass is one figure over the full screen, always the rear layer. Mid and
 // high are split by audio channel: the left channel draws the left half,
-// the right channel the right half, each mirrored about its own centre, and
-// both lie over the bass figure. The layers are composited in
+// the right channel the right half, each mirrored about its own centre, at
+// full strength up to the middle, and both lie over the bass figure. The layers are composited in
 // depth with opacity: low is always behind, and the louder of mid and high
 // comes forward.
 // The layers interconnect: each field bends the next, and nodes glow where
@@ -71,16 +71,14 @@ void mainImage(out vec4 c, in vec2 p) {
     float gBend  = clamp(iGenomeB.w, 0.00, 0.45);
 
     /* stereo: this pixel's side picks its channel */
-    float side = smoothstep(-0.05, 0.05, uv.x), sg = side * 2.0 - 1.0;   /* smooth hand-over */
+    float side = smoothstep(-0.15, 0.15, uv.x), sg = side * 2.0 - 1.0;   /* smooth hand-over */
     float midS = mix(iStereo.x, iStereo.y, side);
     float higS = mix(iStereo.z, iStereo.w, side);
-    float ax = abs(uv.x);
     /* hue: the track's hue, a slow tempo-locked glide (about 17 degrees
        each way over 128 beats) and a small offset between the two sides */
     float hue = iHue + 0.30 * c128 + 0.10 * sg;
     gA = hueShift(iCoverA, hue);
     gB = hueShift(iCoverB, hue);
-    float envS = 0.12 + 0.88 * smoothstep(0.02, 0.42, ax); /* sides reach in */
 
     /* plate coordinates; the bar's first beat pushes the figure outward */
     vec2 q = uv / (0.55 * gZoom) * (1.0 - 0.025 * barHit);
@@ -125,8 +123,8 @@ void mainImage(out vec4 c, in vec2 p) {
     /* layer weights; mid and high ring after the beat */
     float env = exp(-phase * 3.2);
     float w0 = 0.60 + 0.40 * min(1.0, bass * 1.2);   /* bass: the full screen */
-    float w1 = (0.40 + 1.00 * midS) * (0.55 + 0.45 * env) * envS;
-    float w2 = (0.22 + 0.95 * higS) * (0.30 + 0.70 * env) * envS;
+    float w1 = (0.40 + 1.00 * midS) * (0.55 + 0.45 * env);
+    float w2 = (0.22 + 0.95 * higS) * (0.30 + 0.70 * env);
     float W = 1.0 + 0.5 * (w1 + w2);
 
     /* strokes: h* are the wide falloffs, their powers the sharp cores */
