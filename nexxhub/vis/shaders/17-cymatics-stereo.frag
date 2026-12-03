@@ -1,8 +1,8 @@
 // Cymatics Stereo — full-screen Chladni figures as three band layers.
 // Bass is one figure over the full screen, always the rear layer. Mid and
 // high are split by audio channel: the left channel draws the left half,
-// the right channel the right half, each mirrored about its own centre, at
-// full strength up to the middle, and both lie over the bass figure. The layers are composited in
+// the right channel the right half, as one continuous figure with no mirror
+// axis, and both lie over the bass figure. The layers are composited in
 // depth with opacity: low is always behind, and the louder of mid and high
 // comes forward.
 // The layers interconnect: each field bends the next, and nodes glow where
@@ -109,11 +109,13 @@ void mainImage(out vec4 c, in vec2 p) {
 
     vec3 G = nvChladniG(q, n, m, ph);
     float f0 = G.x;
-    vec2 qs = vec2(abs(q.x) - 0.85, q.y);      /* mirrored about each side */
-    float f1 = nvChladni(qs, n + 1.2 + 0.9 * midS + 0.25 * gBands, m + 1.0,
-                         -0.5 * ph + 0.5 * sg * (iStereo.y - iStereo.x));
-    float f2 = nvChladni(qs + vec2(0.30, 0.0), n + 2.5 + 0.20 * gBands + 0.8 * higS,
-                         m + 1.5, 0.8 * ph + 0.4 * beat);
+    /* mid and high run as one continuous figure over the screen, no fold.
+       A fixed phase offset moves the two cosine terms off a common centre,
+       so these figures have no mirror axis of their own. */
+    float f1 = nvChladni(q, n + 1.2 + 0.9 * midS + 0.25 * gBands, m + 1.0,
+                         0.9 - 0.5 * ph + 0.5 * sg * (iStereo.y - iStereo.x));
+    float f2 = nvChladni(q + vec2(0.30, 0.17), n + 2.5 + 0.20 * gBands + 0.8 * higS,
+                         m + 1.5, -0.7 + 0.8 * ph + 0.4 * beat);
 
     /* interconnect: each layer's field is bent by the one before it, so
        the three figures interlock instead of only crossing */
