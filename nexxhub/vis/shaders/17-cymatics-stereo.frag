@@ -178,17 +178,9 @@ void mainImage(out vec4 c, in vec2 p) {
     lines += mix(gA, gB, 0.5) * phrHit * 0.25 * (hb * w0 + hm * w1);
     lines *= gInt * (0.85 + 0.35 * build) / W;
 
-    /* stereo beams: one per side from the screen edge, swaying once per
-       two bars, as bright as that channel's mid and high */
-    float by = uv.y - 0.22 * ax * sin(TAU * beats / 8.0 + sg * 1.3);
-    float beam = exp(-abs(by) * (26.0 - 14.0 * ax)) * smoothstep(0.0, 0.55, ax);
-    float bcore = beam * beam * beam;              /* thin bright centre line */
-    vec3 beams = (mix(tM, tH, 0.5) * beam + vec3(0.9) * bcore * 0.6)
-               * (0.5 * midS + 0.5 * higS) * (0.32 + 0.40 * beat);
-
     vec3 col = vec3(0.004, 0.004, 0.006)
              + mix(gA, gB, 0.6) * 0.04 / (1.0 + 6.0 * dot(uv, uv));
-    col += lines + beams;
+    col += lines;
 
     col *= 1.0 + 0.10 * beat;
     col *= 1.0 - 0.30 * smoothstep(0.75, 1.15, length(uv));
