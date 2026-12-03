@@ -3,7 +3,8 @@
 // channel: the left channel draws the left half, the right channel the
 // right half, each mirrored about its own centre, and both reach into the
 // middle where the bass figure overlaps them. The layers are composited in
-// depth with opacity, and the louder band comes forward (as in 08-cymatics).
+// depth with opacity: low is always behind, and the louder of mid and high
+// comes forward.
 // The layers interconnect: each field bends the next, and nodes glow where
 // the paths of two layers meet. Louder groups of paths weigh more and bend
 // the plate around them.
@@ -136,22 +137,15 @@ void mainImage(out vec4 c, in vec2 p) {
     float dp = abs(G.x) / (length(G.yz) + 1e-3);   /* distance to the bass path */
     float db = exp(-dp * 105.0);
 
-    /* depth: each layer hides what is behind it inside its opacity band; the
-       louder band comes forward (s_ab = how far a is in front of b) */
-    float o0 = w0 * db;
+    /* depth: each layer hides what is behind it inside its opacity band */
     float o1 = min(1.0, 1.6 * w1 * hm);
     float o2 = min(1.0, 1.6 * w2 * ht);
-    /* level bands: high in front, mid between, low at the back */
-    float p0 = bass - 0.5 * (1.0 - envB), p1 = midS + 0.08, p2 = higS + 0.16;
-    float s01 = smoothstep(-0.08, 0.08, p0 - p1);
-    float s02 = smoothstep(-0.08, 0.08, p0 - p2);
-    float s12 = smoothstep(-0.08, 0.08, p1 - p2);
-    float v0 = (1.0 - o1 * (1.0 - s01)) * (1.0 - o2 * (1.0 - s02))
-             * (1.0 - 0.15 * (2.0 - s01 - s02));
-    float v1 = (1.0 - o0 * s01) * (1.0 - o2 * (1.0 - s12))
-             * (1.0 - 0.15 * (s01 + 1.0 - s12));
-    float v2 = (1.0 - o0 * s02) * (1.0 - o1 * s12)
-             * (1.0 - 0.15 * (s02 + s12));
+    /* low is always behind. Mid and high order themselves by level, high
+       in front when they are level (s12 = how far mid is in front) */
+    float s12 = smoothstep(-0.08, 0.08, midS + 0.08 - (higS + 0.16));
+    float v0 = (1.0 - o1) * (1.0 - o2) * 0.70;
+    float v1 = (1.0 - o2 * (1.0 - s12)) * (1.0 - 0.15 * (1.0 - s12));
+    float v2 = (1.0 - o1 * s12) * (1.0 - 0.15 * s12);
     float hb2 = hb * hb, db2 = db * db;
     float c0 = (hb2 * hb2 + 0.25 * db2 * db2) * w0 * v0;
     float c1 = hm * hm * hm * w1 * v1;
