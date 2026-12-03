@@ -13,7 +13,7 @@ def rep(a, b, n=1):
 
 rep("static int a_pos = 0;\n",
     "static int a_pos = 0;\n"
-    "#define ST_N 1024\n"
+    "#define ST_N 4096\n"
     "static float a_ringL[ST_N], a_ringR[ST_N];   /* per channel, for the stereo levels */\n"
     "static int a_spos = 0;\n")
 rep("                a_pos = (a_pos + 1) & (FFT_N - 1);\n",
@@ -30,7 +30,7 @@ rep("    for (int i = 0; i < 4; i++) A->agc[i] = 0.05f;\n",
     "    A->st_agc[0] = A->st_agc[1] = 1e-4f;\n")
 rep("static int analysis_update(Analysis *A, float dt) {\n",
     "/* Per-channel mid (250..1200 Hz) and high (3..9 kHz) levels, the rekordbox\n"
-    "   3-band edges, from one 1024-point FFT per channel. Left and right share\n"
+    "   3-band edges, from one 4096-point FFT per channel. Left and right share\n"
     "   one slow AGC per band: separate ones would normalise each side to itself\n"
     "   and erase the stereo difference. */\n"
     "static void analysis_stereo(Analysis *A, const float *l, const float *r, int stale, float dt) {\n"

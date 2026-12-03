@@ -377,7 +377,7 @@ static void bake_dyn(int n) {
 static pthread_mutex_t a_mtx = PTHREAD_MUTEX_INITIALIZER;
 static float a_ring[FFT_N];      /* mono, most recent FFT_N samples */
 static int a_pos = 0;
-#define ST_N 1024
+#define ST_N 4096
 static float a_ringL[ST_N], a_ringR[ST_N];   /* per channel, for the stereo levels */
 static int a_spos = 0;
 static double a_last = 0;        /* time of last received block */
@@ -482,7 +482,7 @@ static void analysis_init(Analysis *A) {
 }
 
 /* Per-channel mid (250..1200 Hz) and high (3..9 kHz) levels, the rekordbox
-   3-band edges, from one 1024-point FFT per channel. Left and right share
+   3-band edges, from one 4096-point FFT per channel. Left and right share
    one slow AGC per band: separate ones would normalise each side to itself
    and erase the stereo difference. */
 static void analysis_stereo(Analysis *A, const float *l, const float *r, int stale, float dt) {
