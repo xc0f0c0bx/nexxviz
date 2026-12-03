@@ -25,19 +25,23 @@ float nvHash(vec2 p) {
     return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
 }
 
-float nvChladni(vec2 q, float n, float m, float ph) {
+/* The two product terms take different phases (pa, pb). With pa == pb the
+   field obeys f(x,y) = -f(y,x) and is even in x and y at zero phase, which
+   draws mirror axes through the centre and along the diagonal; unequal
+   phases remove them. */
+float nvChladni(vec2 q, float n, float m, float pa, float pb) {
     const float PI = 3.14159265;
-    return cos(n * PI * q.x + ph) * cos(m * PI * q.y - ph)
-         - cos(m * PI * q.x - ph) * cos(n * PI * q.y + ph);
+    return cos(n * PI * q.x + pa) * cos(m * PI * q.y - pa)
+         - cos(m * PI * q.x - pb) * cos(n * PI * q.y + pb);
 }
 
 /* field plus analytic gradient: (f, df/dx, df/dy) */
-vec3 nvChladniG(vec2 q, float n, float m, float ph) {
+vec3 nvChladniG(vec2 q, float n, float m, float pa, float pb) {
     const float PI = 3.14159265;
-    float c1 = cos(n * PI * q.x + ph), s1 = sin(n * PI * q.x + ph);
-    float c2 = cos(m * PI * q.y - ph), s2 = sin(m * PI * q.y - ph);
-    float c3 = cos(m * PI * q.x - ph), s3 = sin(m * PI * q.x - ph);
-    float c4 = cos(n * PI * q.y + ph), s4 = sin(n * PI * q.y + ph);
+    float c1 = cos(n * PI * q.x + pa), s1 = sin(n * PI * q.x + pa);
+    float c2 = cos(m * PI * q.y - pa), s2 = sin(m * PI * q.y - pa);
+    float c3 = cos(m * PI * q.x - pb), s3 = sin(m * PI * q.x - pb);
+    float c4 = cos(n * PI * q.y + pb), s4 = sin(n * PI * q.y + pb);
     return vec3(c1 * c2 - c3 * c4,
                 -n * PI * s1 * c2 + m * PI * s3 * c4,
                 -m * PI * c1 * s2 + n * PI * c3 * s4);
@@ -107,15 +111,17 @@ void mainImage(out vec4 c, in vec2 p) {
     float ph = (0.28 + 0.20 * gBend) * beat + 0.15 * gBend * s32
              + 0.16 * (e2 - 0.5) + 0.5 * barHit;
 
-    vec3 G = nvChladniG(q, n, m, ph);
+    vec3 G = nvChladniG(q, n, m, ph + 0.6, ph - 0.5);
     float f0 = G.x;
-    /* mid and high run as one continuous figure over the screen, no fold.
-       A fixed phase offset moves the two cosine terms off a common centre,
-       so these figures have no mirror axis of their own. */
+    /* mid and high run as one continuous figure over the screen, no fold;
+       each layer has its own pair of phase offsets, so no layer has a
+       mirror axis and no two layers share a nodal line */
+    float p1 = -0.5 * ph + 0.5 * sg * (iStereo.y - iStereo.x);
     float f1 = nvChladni(q, n + 1.2 + 0.9 * midS + 0.25 * gBands, m + 1.0,
-                         0.9 - 0.5 * ph + 0.5 * sg * (iStereo.y - iStereo.x));
+                         p1 + 0.9, p1 - 0.4);
+    float p2 = 0.8 * ph + 0.4 * beat;
     float f2 = nvChladni(q + vec2(0.30, 0.17), n + 2.5 + 0.20 * gBands + 0.8 * higS,
-                         m + 1.5, -0.7 + 0.8 * ph + 0.4 * beat);
+                         m + 1.5, p2 - 0.7, p2 + 0.5);
 
     /* interconnect: each layer's field is bent by the one before it, so
        the three figures interlock instead of only crossing */
