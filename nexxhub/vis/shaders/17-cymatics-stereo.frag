@@ -5,12 +5,13 @@
 // middle where the bass figure overlaps them. The layers are composited in
 // depth with opacity, and the louder band comes forward (as in 08-cymatics).
 // The layers interconnect: each field bends the next, and nodes glow where
-// the paths of two layers meet.
+// the paths of two layers meet. Louder groups of paths weigh more and bend
+// the plate around them.
 // Bar, phrase and tempo: all slow motion runs on the beat counter iBar.z, so
 // it follows the BPM; the first beat of a bar hits harder; a phrase (32
 // beats) builds up, then flashes and picks a new mode family; the hue glides with the tempo.
 // Needs iStereo and iBar (nexxvis 0.6.3).
-// nv:scale=0.60
+// nv:scale=0.55
 //
 vec3 hueShift(vec3 c, float a) {
     const vec3 k = vec3(0.57735027);
@@ -51,8 +52,8 @@ void mainImage(out vec4 c, in vec2 p) {
 
     /* bar and phrase clock (iBar: bar phase, phrase phase, beats, live) */
     float beats = iBar.z;                        /* tempo-locked time */
-    float barHit = exp(-iBar.x * 4.0 * 2.2) * (0.35 + 0.65 * iBar.w);
-    float phrHit = exp(-iBar.y * 32.0 * 0.7);    /* first beats of a phrase */
+    float barHit = exp(-iBar.x * 4.0 * 2.2) * iBar.w;   /* only with a beat source */
+    float phrHit = exp(-iBar.y * 32.0 * 0.7) * iBar.w; /* first beats of a phrase */
     float build = iBar.y * iBar.y;               /* rises through the phrase */
     float fam = mod(floor(beats / 32.0), 3.0);   /* mode family of this phrase */
     float s64 = sin(TAU * beats / 64.0), c128 = cos(TAU * beats / 128.0);
@@ -69,7 +70,7 @@ void mainImage(out vec4 c, in vec2 p) {
     float gBend  = clamp(iGenomeB.w, 0.00, 0.45);
 
     /* stereo: this pixel's side picks its channel */
-    float side = step(0.0, uv.x), sg = side * 2.0 - 1.0;
+    float side = smoothstep(-0.05, 0.05, uv.x), sg = side * 2.0 - 1.0;   /* smooth hand-over */
     float midS = mix(iStereo.x, iStereo.y, side);
     float higS = mix(iStereo.z, iStereo.w, side);
     float ax = abs(uv.x);
@@ -86,6 +87,17 @@ void mainImage(out vec4 c, in vec2 p) {
     q += 0.006 * beat * vec2(sin(iTime * 57.0), cos(iTime * 49.0));
     q += gBend * 0.015 * vec2(sin(q.y * 3.1 + TAU * beats / 16.0),
                               cos(q.x * 2.9 - TAU * beats / 16.0));
+
+    /* informational bending: a group of paths is a mass. The bass figure
+       sits in the middle, each channel's mid and high on its side; the
+       louder a group, the more paths and weight it has and the more it
+       bends the plate around itself, like a lens. */
+    float mB = bass * (1.0 + 0.6 * barHit);
+    float mL = 0.5 * (iStereo.x + iStereo.z), mR = 0.5 * (iStereo.y + iStereo.w);
+    vec2 dL = q + vec2(0.85, 0.0), dR = q - vec2(0.85, 0.0);
+    q -= 0.11 * (mB * q / (dot(q, q) + 0.25)
+               + mL * dL / (dot(dL, dL) + 0.20)
+               + mR * dR / (dot(dR, dR) + 0.20));
 
     /* modal set: bass figure, plus one mid and one high figure per side */
     float n = 3.0 + 4.5 * bass + 0.9 * s64 + 0.5 * fam;
@@ -127,7 +139,8 @@ void mainImage(out vec4 c, in vec2 p) {
     float o0 = w0 * db;
     float o1 = min(1.0, 1.6 * w1 * hm);
     float o2 = min(1.0, 1.6 * w2 * ht);
-    float p0 = bass + 0.16 - 0.5 * (1.0 - envB), p1 = midS + 0.08, p2 = higS;
+    /* level bands: high in front, mid between, low at the back */
+    float p0 = bass - 0.5 * (1.0 - envB), p1 = midS + 0.08, p2 = higS + 0.16;
     float s01 = smoothstep(-0.08, 0.08, p0 - p1);
     float s02 = smoothstep(-0.08, 0.08, p0 - p2);
     float s12 = smoothstep(-0.08, 0.08, p1 - p2);
