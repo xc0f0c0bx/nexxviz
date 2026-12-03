@@ -100,29 +100,21 @@ void mainImage(out vec4 c, in vec2 p) {
        ones, so a crossing reads as one path passing in front of another
        instead of a brighter sum. Each layer's opacity is a band wider than
        its lit stroke, so the paths behind break off just before they pass
-       underneath. The order is automatic: the band with the higher level
-       comes forward. s_ab is how far layer a is in front of layer b; the
-       bias keeps treble, mid, bass (front to back) as the order when the
-       bands are level.
+       underneath. The bass layer is always behind. Mid and treble order
+       themselves by level, treble in front when they are level (s12 is
+       how far mid is in front of treble).
        NV_DEPTH 0.0 gives back the old additive sum exactly. */
     const float NV_DEPTH = 1.0;
     float hb = exp(-abs(f0) * 9.0);
     float hm = exp(-abs(f1) * 10.0);
     float ht = exp(-abs(f2) * 10.0);
-    float o0 = NV_DEPTH * exp(-dp * 90.0);
     float o1 = NV_DEPTH * min(1.0, 1.6 * w1 * hm);
     float o2 = NV_DEPTH * min(1.0, 1.6 * w2 * ht);
-    float p0 = bass, p1 = mid + 0.08, p2 = treb + 0.16;
-    float s01 = smoothstep(-0.08, 0.08, p0 - p1);
-    float s02 = smoothstep(-0.08, 0.08, p0 - p2);
-    float s12 = smoothstep(-0.08, 0.08, p1 - p2);
+    float s12 = smoothstep(-0.08, 0.08, mid + 0.08 - (treb + 0.16));
     float dimK = 0.15 * NV_DEPTH;                     /* per layer in front */
-    float v0 = (1.0 - o1 * (1.0 - s01)) * (1.0 - o2 * (1.0 - s02))
-             * (1.0 - dimK * (2.0 - s01 - s02));
-    float v1 = (1.0 - o0 * s01) * (1.0 - o2 * (1.0 - s12))
-             * (1.0 - dimK * (s01 + 1.0 - s12));
-    float v2 = (1.0 - o0 * s02) * (1.0 - o1 * s12)
-             * (1.0 - dimK * (s02 + s12));
+    float v0 = (1.0 - o1) * (1.0 - o2) * (1.0 - 2.0 * dimK);
+    float v1 = (1.0 - o2 * (1.0 - s12)) * (1.0 - dimK * (1.0 - s12));
+    float v2 = (1.0 - o1 * s12) * (1.0 - dimK * s12);
     float core = (exp(-abs(f0) * 32.0) * v0
                 + w1 * exp(-abs(f1) * 34.0) * v1
                 + w2 * ht * ht * ht * v2) / W;   /* = exp(-|f2|*30) */
