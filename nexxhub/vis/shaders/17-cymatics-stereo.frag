@@ -1,8 +1,8 @@
 // Cymatics Stereo — full-screen Chladni figures as three band layers.
-// Bass is one figure centred on the screen. Mid and high are split by audio
-// channel: the left channel draws the left half, the right channel the
-// right half, each mirrored about its own centre, and both reach into the
-// middle where the bass figure overlaps them. The layers are composited in
+// Bass is one figure over the full screen, always the rear layer. Mid and
+// high are split by audio channel: the left channel draws the left half,
+// the right channel the right half, each mirrored about its own centre, and
+// both lie over the bass figure. The layers are composited in
 // depth with opacity: low is always behind, and the louder of mid and high
 // comes forward.
 // The layers interconnect: each field bends the next, and nodes glow where
@@ -80,7 +80,6 @@ void mainImage(out vec4 c, in vec2 p) {
     float hue = iHue + 0.30 * c128 + 0.10 * sg;
     gA = hueShift(iCoverA, hue);
     gB = hueShift(iCoverB, hue);
-    float envB = smoothstep(0.62, 0.14, ax);               /* bass: the middle */
     float envS = 0.12 + 0.88 * smoothstep(0.02, 0.42, ax); /* sides reach in */
 
     /* plate coordinates; the bar's first beat pushes the figure outward */
@@ -120,12 +119,12 @@ void mainImage(out vec4 c, in vec2 p) {
 
     /* interconnect: each layer's field is bent by the one before it, so
        the three figures interlock instead of only crossing */
-    f1 += 0.28 * f0 * envB;
+    f1 += 0.28 * f0;
     f2 += 0.28 * f1;
 
     /* layer weights; mid and high ring after the beat */
     float env = exp(-phase * 3.2);
-    float w0 = envB * (0.60 + 0.40 * min(1.0, bass * 1.2));
+    float w0 = 0.60 + 0.40 * min(1.0, bass * 1.2);   /* bass: the full screen */
     float w1 = (0.40 + 1.00 * midS) * (0.55 + 0.45 * env) * envS;
     float w2 = (0.22 + 0.95 * higS) * (0.30 + 0.70 * env) * envS;
     float W = 1.0 + 0.5 * (w1 + w2);
