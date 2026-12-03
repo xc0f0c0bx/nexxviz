@@ -92,12 +92,14 @@ void mainImage(out vec4 c, in vec2 p) {
        sits in the middle, each channel's mid and high on its side; the
        louder a group, the more paths and weight it has and the more it
        bends the plate around itself, like a lens. */
-    float mB = bass * (1.0 + 0.6 * barHit);
+    float mB = bass * (1.0 + 0.3 * barHit);
     float mL = 0.5 * (iStereo.x + iStereo.z), mR = 0.5 * (iStereo.y + iStereo.w);
     vec2 dL = q + vec2(0.85, 0.0), dR = q - vec2(0.85, 0.0);
-    q -= 0.11 * (mB * q / (dot(q, q) + 0.25)
-               + mL * dL / (dot(dL, dL) + 0.20)
-               + mR * dR / (dot(dR, dR) + 0.20));
+    /* 0.20 with these softening terms stays below the fold-over point
+       (the factor 1 - k*M/eps must stay positive at a lens centre) */
+    q -= 0.20 * (mB * q / (dot(q, q) + 0.30)
+               + mL * dL / (dot(dL, dL) + 0.24)
+               + mR * dR / (dot(dR, dR) + 0.24));
 
     /* modal set: bass figure, plus one mid and one high figure per side */
     float n = 3.0 + 4.5 * bass + 0.9 * s64 + 0.5 * fam;
