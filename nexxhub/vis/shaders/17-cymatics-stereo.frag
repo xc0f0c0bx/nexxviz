@@ -11,8 +11,9 @@
 // Bar, phrase and tempo: all slow motion runs on the beat counter iBar.z, so
 // it follows the BPM; the first beat of a bar hits harder; a phrase (32
 // beats) builds up, then flashes and picks a new mode family; the hue glides with the tempo.
-// A network on the Neural Compute Stick 2 adds a second, organic bend
-// (iField, iFieldOn; nexxvis 0.6.5 with the helper nexxfieldd).
+// Three networks on the Neural Compute Stick 2, one per band, add a second,
+// organic bend to each layer (iField, iFieldOn; nexxvis 0.6.5 or later with
+// the helper nexxfieldd).
 // Needs iStereo and iBar (nexxvis 0.6.3).
 // nv:scale=0.55
 //
@@ -47,6 +48,15 @@ vec3 nvChladniG(vec2 q, float n, float m, float pa, float pb) {
     return vec3(c1 * c2 - c3 * c4,
                 -n * PI * s1 * c2 + m * PI * s3 * c4,
                 -m * PI * c1 * s2 + n * PI * c3 * s4);
+}
+
+/* one of the stacked push fields; layer 0 = low, 1 = mid, 2 = high. The
+   row is clamped half a texel inside its own field, so the linear filter
+   never mixes two layers. */
+vec2 nvPush(vec2 st, float layer) {
+    float rows = float(textureSize(iField, 0).y) / 3.0;
+    float v = (clamp(st.y, 0.5 / rows, 1.0 - 0.5 / rows) + layer) / 3.0;
+    return (texture(iField, vec2(st.x, v)).rg * 255.0 - 128.0) / 127.0;
 }
 
 void mainImage(out vec4 c, in vec2 p) {
@@ -92,28 +102,38 @@ void mainImage(out vec4 c, in vec2 p) {
     q += gBend * 0.015 * vec2(sin(q.y * 3.1 + TAU * beats / 16.0),
                               cos(q.x * 2.9 - TAU * beats / 16.0));
 
-    /* neural bending: a small network on the compute stick turns the audio
-       values into a push per screen position (iField, a low-resolution
-       texture). It is applied before the lenses, so the two maps compose
-       and neither can fold the other over. The push is divided by the zoom,
-       so it is the same on screen at every zoom and the fold-over margin
-       (see fieldtest.py fold) does not depend on the genome. Without the
-       stick iFieldOn is 0 and this does nothing. */
-    vec2 push = (texture(iField, p / iResolution.xy).rg * 255.0 - 128.0) / 127.0;
-    q += 0.26 / gZoom * iFieldOn * push;
+    /* neural bending: three small networks on the compute stick, one per
+       band, turn the audio values into a push per screen position (iField,
+       three low-resolution fields stacked low, mid, high). Each band layer
+       is bent by its own field, so the layers also move against each
+       other. The push is divided by the zoom, so it is the same on screen
+       at every zoom and the fold-over margin (fieldtest.py fold) does not
+       depend on the genome. Without the stick iFieldOn is 0 and all three
+       layers share the plain coordinates.
 
-    /* informational bending: a group of paths is a mass. The bass figure
+       informational bending: a group of paths is a mass. The bass figure
        sits in the middle, each channel's mid and high on its side; the
        louder a group, the more paths and weight it has and the more it
-       bends the plate around itself, like a lens. */
+       bends the plate around itself, like a lens. The lens
+           q - 0.20 * (wB*q + wL*(q + c) + wR*(q - c)),  c = (0.85, 0)
+       is a scale and a shift of q once its three weights are known. The
+       weights (the divisions) are taken once at the unpushed position and
+       reused for the three pushed positions. So the lens still acts after
+       the push, and where it squeezes the plate it squeezes the push too.
+       0.20 with these softening terms stays below the fold-over point
+       (the scale 1 - 0.20*(wB + wL + wR) stays positive). */
     float mB = bass * (1.0 + 0.3 * barHit);
     float mL = 0.5 * (iStereo.x + iStereo.z), mR = 0.5 * (iStereo.y + iStereo.w);
     vec2 dL = q + vec2(0.85, 0.0), dR = q - vec2(0.85, 0.0);
-    /* 0.20 with these softening terms stays below the fold-over point
-       (the factor 1 - k*M/eps must stay positive at a lens centre) */
-    q -= 0.20 * (mB * q / (dot(q, q) + 0.30)
-               + mL * dL / (dot(dL, dL) + 0.24)
-               + mR * dR / (dot(dR, dR) + 0.24));
+    float wB = mB / (dot(q, q) + 0.30);
+    float wL = mL / (dot(dL, dL) + 0.24), wR = mR / (dot(dR, dR) + 0.24);
+    float lensS = 1.0 - 0.20 * (wB + wL + wR);
+    vec2 lensO = vec2(-0.17 * (wL - wR), 0.0);
+    vec2 st = p / iResolution.xy;
+    float kF = 0.26 / gZoom * iFieldOn;
+    vec2 q0 = (q + kF * nvPush(st, 0.0)) * lensS + lensO;
+    vec2 q1 = (q + kF * nvPush(st, 1.0)) * lensS + lensO;
+    vec2 q2 = (q + kF * nvPush(st, 2.0)) * lensS + lensO;
 
     /* modal set: bass figure, plus one mid and one high figure per side */
     float n = 3.0 + 4.5 * bass + 0.9 * s64 + 0.5 * fam;
@@ -123,16 +143,16 @@ void mainImage(out vec4 c, in vec2 p) {
     float ph = (0.28 + 0.20 * gBend) * beat + 0.15 * gBend * s32
              + 0.16 * (e2 - 0.5) + 0.5 * barHit;
 
-    vec3 G = nvChladniG(q, n, m, ph + 0.6, ph - 0.5);
+    vec3 G = nvChladniG(q0, n, m, ph + 0.6, ph - 0.5);
     float f0 = G.x;
     /* mid and high run as one continuous figure over the screen, no fold;
        each layer has its own pair of phase offsets, so no layer has a
        mirror axis and no two layers share a nodal line */
     float p1 = -0.5 * ph + 0.5 * sg * (iStereo.y - iStereo.x);
-    float f1 = nvChladni(q, n + 1.2 + 0.9 * midS + 0.25 * gBands, m + 1.0,
+    float f1 = nvChladni(q1, n + 1.2 + 0.9 * midS + 0.25 * gBands, m + 1.0,
                          p1 + 0.9, p1 - 0.4);
     float p2 = 0.8 * ph + 0.4 * beat;
-    float f2 = nvChladni(q + vec2(0.30, 0.17), n + 2.5 + 0.20 * gBands + 0.8 * higS,
+    float f2 = nvChladni(q2 + vec2(0.30, 0.17), n + 2.5 + 0.20 * gBands + 0.8 * higS,
                          m + 1.5, p2 - 0.7, p2 + 0.5);
 
     /* interconnect: each layer's field is bent by the one before it, so

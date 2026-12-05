@@ -4,6 +4,7 @@
 usage: fieldtest.py DIR measure          field statistics for a set of inputs
        fieldtest.py DIR soak SECONDS HZ  send a simulated track, count fields
        fieldtest.py DIR fold [GAIN]      fold-over margin over random inputs
+       fieldtest.py DIR motion [SECONDS] restlessness on a simulated track
        fieldtest.py DIR dump OUT.ppm     one field as a picture
 """
 import math, mmap, os, socket, struct, sys, time
@@ -27,7 +28,7 @@ def head():
 def field(v, timeout=2.0):
     c0 = head()[5]; send(v); t0 = time.time()
     while time.time() - t0 < timeout:
-        _, w, h, seq, _, cnt, _ = head()
+        _, w, h, seq, _, cnt, _ = head()   # h covers all stacked layers
         if cnt != c0 and seq % 2 == 0:
             a = np.frombuffer(mm, np.uint8, w * h * 2, 32).reshape(h, w, 2).astype(np.float32)
             if head()[3] == seq:
@@ -62,12 +63,25 @@ elif mode == "fold":
     rng = np.random.default_rng(1); worst = 9.0; steep = 0.0
     for n in range(200):
         v = feats(*rng.uniform(0, 1, 4), rng.uniform(), rng.uniform(), rng.uniform(-1, 1), rng.uniform(-1, 1), rng.uniform(0, 1024))
-        a = field(v); cell = (1.0 / 0.55) / a.shape[0]
-        dxx = np.diff(a[..., 0], axis=1)[:-1, :] / cell; dxy = np.diff(a[..., 0], axis=0)[:, :-1] / cell
-        dyx = np.diff(a[..., 1], axis=1)[:-1, :] / cell; dyy = np.diff(a[..., 1], axis=0)[:, :-1] / cell
-        det = (1 + k * dxx) * (1 + k * dyy) - k * dxy * k * dyx
-        worst = min(worst, float(det.min())); steep = max(steep, float(np.abs([dxx, dxy, dyx, dyy]).max()))
+        for a in np.split(field(v), max(1, head()[6]), axis=0):      # each stacked layer
+            cell = (1.0 / 0.55) / a.shape[0]
+            dxx = np.diff(a[..., 0], axis=1)[:-1, :] / cell; dxy = np.diff(a[..., 0], axis=0)[:, :-1] / cell
+            dyx = np.diff(a[..., 1], axis=1)[:-1, :] / cell; dyy = np.diff(a[..., 1], axis=0)[:, :-1] / cell
+            det = (1 + k * dxx) * (1 + k * dyy) - k * dxy * k * dyx
+            worst = min(worst, float(det.min())); steep = max(steep, float(np.abs([dxx, dxy, dyx, dyy]).max()))
     print("200 random inputs, gain %.2f: smallest det(I + k J) = %.2f (fold-over at 0), steepest slope %.2f per plate unit" % (k, worst, steep))
+elif mode == "motion":
+    # how restless the field is: rms change per second on a simulated track
+    secs = float(sys.argv[3]) if len(sys.argv) > 3 else 20.0
+    t0 = time.time(); prev = None; acc = 0.0; n = 0
+    while time.time() - t0 < secs:
+        t = time.time() - t0; beats = t * 2.0; ph = beats % 1.0
+        a = field(feats(0.5 + 0.4 * math.sin(t * 2.3), 0.5 + 0.3 * math.sin(t * 3.1), 0.5 + 0.3 * math.sin(t * 4.7),
+                        math.exp(-ph * 4), (beats % 4) / 4, (beats % 32) / 32, 0.3 * math.sin(t * 0.9),
+                        0.3 * math.sin(t * 1.3), beats))
+        if prev is not None: acc += math.sqrt(((a - prev) ** 2).mean()); n += 1
+        prev = a; time.sleep(max(0.0, t0 + (n + 1) / 17.0 - time.time()))
+    print("motion: rms change %.3f per second (%d fields in %.0f s, rms size %.2f)" % (acc / secs, n + 1, secs, math.sqrt((prev ** 2).mean())))
 elif mode == "dump":
     a = field(feats(0.6, 0.5, 0.5, 0.5, 0.3, 0.4, 0.0, 0.0, 37))
     h, w, _ = a.shape
