@@ -1,0 +1,21 @@
+[Unit]
+Description=nexxfield - push field for the visualizer on the Neural Compute Stick 2
+# No Requires/After towards nexx-visualizer on purpose: the visualizer runs
+# with or without this helper.
+
+[Service]
+User=cxfxcxb
+RuntimeDirectory=nexxfield
+# the Intel plugin keeps a lock file in /tmp; a private /tmp keeps it apart
+PrivateTmp=yes
+Environment=LD_LIBRARY_PATH=/opt/nexx-ncs2/lib
+ExecStart=/opt/nexx-ncs2/nexxfieldd /opt/nexx-ncs2/field MYRIAD
+Restart=always
+RestartSec=15
+Nice=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

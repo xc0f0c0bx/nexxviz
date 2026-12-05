@@ -11,6 +11,8 @@
 // Bar, phrase and tempo: all slow motion runs on the beat counter iBar.z, so
 // it follows the BPM; the first beat of a bar hits harder; a phrase (32
 // beats) builds up, then flashes and picks a new mode family; the hue glides with the tempo.
+// A network on the Neural Compute Stick 2 adds a second, organic bend
+// (iField, iFieldOn; nexxvis 0.6.5 with the helper nexxfieldd).
 // Needs iStereo and iBar (nexxvis 0.6.3).
 // nv:scale=0.55
 //
@@ -89,6 +91,15 @@ void mainImage(out vec4 c, in vec2 p) {
     q += 0.006 * beat * vec2(sin(iTime * 57.0), cos(iTime * 49.0));
     q += gBend * 0.015 * vec2(sin(q.y * 3.1 + TAU * beats / 16.0),
                               cos(q.x * 2.9 - TAU * beats / 16.0));
+
+    /* neural bending: a small network on the compute stick turns the audio
+       values into a push per screen position (iField, a low-resolution
+       texture). It is applied before the lenses, so the two maps compose
+       and neither can fold the other over; 0.30 times the field's
+       steepest slope (about 2 per plate unit) stays below 1. Without the
+       stick iFieldOn is 0 and this does nothing. */
+    vec2 push = (texture(iField, p / iResolution.xy).rg * 255.0 - 128.0) / 127.0;
+    q += 0.30 * iFieldOn * push;
 
     /* informational bending: a group of paths is a mass. The bass figure
        sits in the middle, each channel's mid and high on its side; the
