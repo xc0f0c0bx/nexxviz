@@ -3,6 +3,7 @@
 
 usage: fieldtest.py DIR measure          field statistics for a set of inputs
        fieldtest.py DIR soak SECONDS HZ  send a simulated track, count fields
+       fieldtest.py DIR fold [GAIN]      fold-over margin over random inputs
        fieldtest.py DIR dump OUT.ppm     one field as a picture
 """
 import math, mmap, os, socket, struct, sys, time
@@ -54,6 +55,19 @@ if mode == "measure":
     print("wrap bar/phrase 0.99 -> 0.00: rms %.3f" % math.sqrt(((a - b) ** 2).mean()))
     a = field(feats(beat=0.0)); b = field(feats(beat=1.0))
     print("beat pulse 0 -> 1: rms %.3f" % math.sqrt(((a - b) ** 2).mean()))
+elif mode == "fold":
+    # The shader maps q -> q + k * push(q). The picture folds over where
+    # det(I + k * J) <= 0, J = d push / d q. Smallest value over random inputs.
+    k = float(sys.argv[3]) if len(sys.argv) > 3 else 0.30
+    rng = np.random.default_rng(1); worst = 9.0; steep = 0.0
+    for n in range(200):
+        v = feats(*rng.uniform(0, 1, 4), rng.uniform(), rng.uniform(), rng.uniform(-1, 1), rng.uniform(-1, 1), rng.uniform(0, 1024))
+        a = field(v); cell = (1.0 / 0.55) / a.shape[0]
+        dxx = np.diff(a[..., 0], axis=1)[:-1, :] / cell; dxy = np.diff(a[..., 0], axis=0)[:, :-1] / cell
+        dyx = np.diff(a[..., 1], axis=1)[:-1, :] / cell; dyy = np.diff(a[..., 1], axis=0)[:, :-1] / cell
+        det = (1 + k * dxx) * (1 + k * dyy) - k * dxy * k * dyx
+        worst = min(worst, float(det.min())); steep = max(steep, float(np.abs([dxx, dxy, dyx, dyy]).max()))
+    print("200 random inputs, gain %.2f: smallest det(I + k J) = %.2f (fold-over at 0), steepest slope %.2f per plate unit" % (k, worst, steep))
 elif mode == "dump":
     a = field(feats(0.6, 0.5, 0.5, 0.5, 0.3, 0.4, 0.0, 0.0, 37))
     h, w, _ = a.shape

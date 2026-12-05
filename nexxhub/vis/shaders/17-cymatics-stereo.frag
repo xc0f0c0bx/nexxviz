@@ -95,11 +95,12 @@ void mainImage(out vec4 c, in vec2 p) {
     /* neural bending: a small network on the compute stick turns the audio
        values into a push per screen position (iField, a low-resolution
        texture). It is applied before the lenses, so the two maps compose
-       and neither can fold the other over; 0.30 times the field's
-       steepest slope (about 2 per plate unit) stays below 1. Without the
+       and neither can fold the other over. The push is divided by the zoom,
+       so it is the same on screen at every zoom and the fold-over margin
+       (see fieldtest.py fold) does not depend on the genome. Without the
        stick iFieldOn is 0 and this does nothing. */
     vec2 push = (texture(iField, p / iResolution.xy).rg * 255.0 - 128.0) / 127.0;
-    q += 0.30 * iFieldOn * push;
+    q += 0.26 / gZoom * iFieldOn * push;
 
     /* informational bending: a group of paths is a mass. The bass figure
        sits in the middle, each channel's mid and high on its side; the

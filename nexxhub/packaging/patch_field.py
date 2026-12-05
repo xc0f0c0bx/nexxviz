@@ -36,7 +36,7 @@ rep("typedef struct { char name[256]; GLuint prog;", r'''/* ---- push field from
 typedef struct {
     int sk; struct sockaddr_un to;
     const unsigned char *map; size_t mapsz; ino_t ino;
-    unsigned w, h, seq; double t_try; float on; int fresh_px;
+    unsigned w, h, seq; double t_try; float on; int fresh_px, lit;
     unsigned char *px;
 } FieldIn;
 
@@ -99,6 +99,10 @@ static void field_poll(FieldIn *f, double t, float dt, const float *feat) {
     float k = 1.0f - expf(-dt / 0.6f);
     f->on += ((fresh ? 1.0f : 0.0f) - f->on) * k;
     if (f->on < 0.002f && !fresh) f->on = 0.0f;
+    if ((f->on > 0.5f) != f->lit) {
+        f->lit = f->on > 0.5f;
+        fprintf(stderr, "nexxvis: field bend %s\n", f->lit ? "on" : "off");
+    }
 }
 
 typedef struct { char name[256]; GLuint prog;''')
