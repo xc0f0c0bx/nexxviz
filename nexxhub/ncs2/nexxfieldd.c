@@ -224,7 +224,11 @@ static void *audio_thread(void *arg) {
             }
         }
         pclose(p);
-        if (!g_quit) sleep(2);
+        if (!g_quit) {
+            static double t_said = -1e9;             /* at most one line per minute */
+            if (now_s() - t_said > 60.0) { fprintf(stderr, "nexxfieldd: audio recorder stopped after %ld samples; starting it again\n", n); t_said = now_s(); }
+            sleep(2);
+        }
     }
     return NULL;
 }
@@ -278,6 +282,16 @@ static void track_update(Track *T, const float *beat, const float *down, long en
     qsort(iv, (size_t)ni, sizeof(double), cmp_d);
     double P = iv[ni / 2], b = T->pk[0];
     int inl = 0;
+    /* start the fit from the peak that most other peaks agree with, so
+       one stray peak at the start cannot push the good ones off the grid */
+    for (int a = 0, top = -1; a < T->npk; a++) {
+        int c = 0;
+        for (int i = 0; i < T->npk; i++) {
+            double r = (T->pk[i] - T->pk[a]) / P;
+            if (fabs(r - round(r)) * P <= 2.0) c++;
+        }
+        if (c > top) { top = c; b = T->pk[a]; }
+    }
     for (int it = 0; it < 3; it++) {             /* least squares on the peaks near the grid */
         double sn = 0, st = 0, snn = 0, snt = 0; int c = 0; inl = 0;
         for (int i = 0; i < T->npk; i++) {
@@ -393,6 +407,31 @@ int main(int argc, char **argv) {
             }
         }
         fclose(fo); return 0;
+    }
+    if (argc == 4 && !strcmp(argv[1], "--tracktest")) {
+        /* self test of the grid tracker: a file of saved model outputs
+           (per window BT beat logits, then BT downbeat logits; windows
+           1 s apart) is replayed, every STEP-th window as one run */
+        FILE *fi = fopen(argv[2], "rb"); int step = atoi(argv[3]);
+        if (!fi || step < 1) return 1;
+        static Track T; static float w[2 * BT]; int k = 0, lock = 0, runs = 0;
+        while (fread(w, sizeof w, 1, fi) == 1) {
+            if (k++ % step) continue;
+            long end = BT + 50L * (k - 1);
+            track_update(&T, w, w + BT, end); runs++;
+            float vs = T.vote[0] + T.vote[1] + T.vote[2] + T.vote[3]; int best = 0;
+            for (int i = 1; i < 4; i++) if (T.vote[i] > T.vote[best]) best = i;
+            if (T.have) {
+                lock++;
+                /* frame of the first bar start at or after frame 0: must stay the same from run to run */
+                double bar0 = T.t0 + (double)(best - T.n0) * T.P; bar0 -= floor(bar0 / (4 * T.P)) * 4 * T.P;
+                printf("run %2d end %4ld: %.2f BPM conf %.2f peaks %2d bar votes %.1f %.1f %.1f %.1f (share %.2f) first bar start at frame %.1f\n",
+                       runs, end, 60.0 * SR / (T.P * HOP), T.conf, T.npk, T.vote[0], T.vote[1], T.vote[2], T.vote[3], vs > 0 ? T.vote[best] / vs : 0, bar0);
+            } else
+                printf("run %2d end %4ld: no grid (conf %.2f, peaks %d)\n", runs, end, T.conf, T.npk);
+        }
+        printf("locked in %d of %d runs\n", lock, runs);
+        return 0;
     }
     if (argc < 2) { fprintf(stderr, "usage: nexxfieldd MODEL_PREFIX [DEVICE]\n"); return 2; }
     const char *dev = argc > 2 ? argv[2] : "MYRIAD";

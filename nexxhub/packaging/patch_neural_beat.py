@@ -41,6 +41,7 @@ rep("    FieldIn fld; field_init(&fld);\n",
     "    FieldIn fld; field_init(&fld);\n" + r'''    NeuralBeat nb; memset(&nb, 0, sizeof nb);
     snprintf(nb.path, sizeof nb.path, "%s/beat", envs("NV_FIELD_DIR", "/run/nexxfield"));
     int neural_beat = atoi(envs("NV_NEURAL_BEAT", "1")), nb_want = 0; double nb_t = 0.0;
+    double nb_dph = 0.0; int nb_dph_ok = 0;   /* stick phase minus onset phase, for the beat log */
 ''')
 rep("        /* Count beats from the phase: a drop of more than half a beat is a\n", r'''        /* The compute stick hears beat and bar with a neural network. It
            wins over the onset detector when it is confident; the deck
@@ -50,6 +51,10 @@ rep("        /* Count beats from the phase: a drop of more than half a beat is a
         nb_poll(&nb, t);
         if (neural_beat && beat_source != 2 && nb.ok && nb.conf >= 0.7) {
             double x = (t - beat_offset - nb.t_beat) / nb.period, ph = x - floor(x);
+            nb_dph_ok = 0;
+            if (beat_source == 1 && fabs(beat_bpm * nb.period / 60.0 - 1.0) < 0.01) {
+                nb_dph = ph - beat_phase; nb_dph -= floor(nb_dph + 0.5); nb_dph_ok = 1;
+            }
             beat_pulse = exp(-ph * nb.period / 0.12);
             beat_phase = ph;
             beat_bpm = 60.0 / nb.period;
@@ -69,6 +74,8 @@ rep("        if (beatlog && t - beat_log_t >= 1.0) {\n", r'''        /* bar from
                 fprintf(stderr, "nexxvis: bar start moved by %d beats (compute stick, bar confidence %.2f)\n", sh, nb.cbar);
             }
         } else nb_want = 0;
+        if (beatlog && t - beat_log_t >= 1.0 && beat_source == 3 && nb_dph_ok)
+            fprintf(stderr, "nexxvis: stick beat is %+.2f beats from the onset beat\n", nb_dph);
 ''' + "        if (beatlog && t - beat_log_t >= 1.0) {\n")
 open(p, "w").write(s)
 print("patched: neural beat and bar")

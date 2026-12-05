@@ -21,7 +21,8 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 # ProtectHome also hides /run/user; the recorder needs the PipeWire socket
 ProtectHome=tmpfs
-BindPaths=/run/user/1000/pipewire-0
+# the whole directory, not the socket file: PipeWire makes a new socket when it restarts
+BindPaths=/run/user/1000
 
 [Install]
 WantedBy=multi-user.target
