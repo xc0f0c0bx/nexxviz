@@ -9,13 +9,19 @@ RuntimeDirectory=nexxfield
 # the Intel plugin keeps a lock file in /tmp; a private /tmp keeps it apart
 PrivateTmp=yes
 Environment=LD_LIBRARY_PATH=/opt/nexx-ncs2/lib
+# beat and bar: the helper records the audio output itself (PipeWire)
+Environment=NXF_BEAT_MODEL=/opt/nexx-ncs2/beat.onnx
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+Environment=NXF_LOG=1
 ExecStart=/opt/nexx-ncs2/nexxfieldd /opt/nexx-ncs2/field MYRIAD
 Restart=always
 RestartSec=15
 Nice=5
 NoNewPrivileges=yes
 ProtectSystem=strict
-ProtectHome=yes
+# ProtectHome also hides /run/user; the recorder needs the PipeWire socket
+ProtectHome=tmpfs
+BindPaths=/run/user/1000/pipewire-0
 
 [Install]
 WantedBy=multi-user.target

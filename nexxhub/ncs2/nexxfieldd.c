@@ -30,10 +30,25 @@
  *      128 = no push, 1 = full push negative, 255 = full push positive
  * Packet layout: u32 magic 'NXFE', then NF floats.
  *
+ * Beat and bar (optional, second thread): the helper also records the
+ * audio output itself (pw-record, 22050 Hz), computes the log-mel
+ * spectrogram that the "Beat This!" model expects (CPJKU, MIT licence) and
+ * runs the small model on the stick every 2 seconds over the last 4
+ * seconds. From the beat and downbeat peaks of the last runs it fits a
+ * steady beat grid and votes for the first beat of the bar. The result
+ * goes to the text file DIR/beat (one line):
+ *   time of a recent beat (CLOCK_MONOTONIC, s), beat period (s),
+ *   position of that beat in the bar (0 = first beat, -1 = not known),
+ *   beat confidence 0..1, bar confidence 0..1, time of this update (s)
+ * A fault in the beat part only switches the beat part off; the field
+ * keeps running.
+ *
  * usage: nexxfieldd MODEL_PREFIX [DEVICE]      (DEVICE default MYRIAD)
  *        loads MODEL_PREFIX0, MODEL_PREFIX1, ... (.xml/.bin)
  * environment: NXF_DIR (default /run/nexxfield), NXF_LAYERS (default 3),
- *              NXF_LOG=1 for a rate log
+ *              NXF_LOG=1 for a rate log,
+ *              NXF_BEAT_MODEL (ONNX file; unset or missing = no beat part),
+ *              NXF_SINK (PipeWire sink to record, default speakereq2x2)
  */
 #define _GNU_SOURCE
 #include <openvino/c/openvino.h>
@@ -41,6 +56,7 @@
 #include <fcntl.h>
 #include <math.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -82,7 +98,290 @@ static void die(const char *what, ov_status_e s) {
 }
 #define CK(x) do { ov_status_e s_ = (x); if (s_) die(#x, s_); } while (0)
 
+/* ------------------------------------------------------------------ */
+/* beat and bar: audio capture, log-mel frames, model, grid tracker   */
+
+#define SR 22050
+#define NFFT 1024
+#define HOP 441            /* 50 frames per second */
+#define NMEL 128
+#define BT 200             /* frames per model window: 4 s */
+#define MELRING 512        /* power of two, > BT */
+/* seconds between model runs. A run holds the stick for about 0.33 s and
+   the field waits that long, so runs are kept apart. */
+#define BEAT_EVERY 2.0
+
+static pthread_mutex_t mel_mu = PTHREAD_MUTEX_INITIALIZER;
+static float melring[MELRING][NMEL];
+static long mel_count = 0;        /* frames made since the capture started */
+static double mel_off = 0;        /* CLOCK_MONOTONIC time of sample 0 */
+static unsigned mel_epoch = 0;    /* counts capture restarts */
+static const char *g_dir, *g_dev;
+static ov_core_t *g_core;
+static int g_lograte;
+
+static float fb_w[NMEL][64]; static int fb_lo[NMEL], fb_n[NMEL];
+static float fft_c[NFFT / 2], fft_s[NFFT / 2], hann[NFFT];
+static int fft_rev[NFFT];
+
+static double hz2mel(double f) { return f >= 1000.0 ? 15.0 + log(f / 1000.0) / (log(6.4) / 27.0) : f / (200.0 / 3.0); }
+static double mel2hz(double m) { return m >= 15.0 ? 1000.0 * exp((log(6.4) / 27.0) * (m - 15.0)) : m * 200.0 / 3.0; }
+
+/* Slaney mel filters, 30 Hz .. 11 kHz, no area normalisation (as
+   torchaudio builds them for the model), Hann window, FFT tables */
+static void mel_init(void) {
+    double pts[NMEL + 2], m0 = hz2mel(30.0), m1 = hz2mel(11000.0);
+    for (int i = 0; i < NMEL + 2; i++) pts[i] = mel2hz(m0 + (m1 - m0) * i / (NMEL + 1));
+    for (int m = 0; m < NMEL; m++) {
+        fb_lo[m] = -1; fb_n[m] = 0;
+        for (int k = 0; k <= NFFT / 2; k++) {
+            double f = (double)k * (SR / 2.0) / (NFFT / 2);
+            double down = (f - pts[m]) / (pts[m + 1] - pts[m]), up = (pts[m + 2] - f) / (pts[m + 2] - pts[m + 1]);
+            double w = down < up ? down : up;
+            if (w > 0 && fb_n[m] < 64) { if (fb_lo[m] < 0) fb_lo[m] = k; fb_w[m][fb_n[m]++] = (float)w; }
+        }
+        if (fb_lo[m] < 0) fb_lo[m] = 0;
+    }
+    for (int i = 0; i < NFFT; i++) hann[i] = 0.5f - 0.5f * cosf(2.0f * (float)M_PI * i / NFFT);
+    for (int i = 0; i < NFFT / 2; i++) { fft_c[i] = cosf(2.0f * (float)M_PI * i / NFFT); fft_s[i] = -sinf(2.0f * (float)M_PI * i / NFFT); }
+    for (int i = 0; i < NFFT; i++) { int r = 0; for (int b = 0; b < 10; b++) if (i & (1 << b)) r |= 1 << (9 - b); fft_rev[i] = r; }
+}
+
+static void fft1024(float *re, float *im) {
+    for (int i = 0; i < NFFT; i++) { int j = fft_rev[i]; if (j > i) { float t = re[i]; re[i] = re[j]; re[j] = t; } }
+    for (int len = 2; len <= NFFT; len <<= 1) {
+        int half = len / 2, step = NFFT / len;
+        for (int i = 0; i < NFFT; i += len)
+            for (int j = 0; j < half; j++) {
+                float c = fft_c[j * step], sn = fft_s[j * step];
+                float xr = re[i + j + half] * c - im[i + j + half] * sn, xi = re[i + j + half] * sn + im[i + j + half] * c;
+                re[i + j + half] = re[i + j] - xr; im[i + j + half] = im[i + j] - xi;
+                re[i + j] += xr; im[i + j] += xi;
+            }
+    }
+}
+
+/* one log-mel frame from NFFT samples: |FFT| / sqrt(NFFT), mel, log1p(1000 x) */
+static void mel_frame(const float *x, float *out) {
+    static float re[NFFT], im[NFFT], mag[NFFT / 2 + 1];
+    for (int i = 0; i < NFFT; i++) { re[i] = x[i] * hann[i]; im[i] = 0; }
+    fft1024(re, im);
+    for (int k = 0; k <= NFFT / 2; k++) mag[k] = sqrtf(re[k] * re[k] + im[k] * im[k]) * (1.0f / 32.0f);
+    for (int m = 0; m < NMEL; m++) {
+        float a = 0;
+        for (int j = 0; j < fb_n[m]; j++) a += fb_w[m][j] * mag[fb_lo[m] + j];
+        out[m] = log1pf(1000.0f * a);
+    }
+}
+
+/* Records the sink monitor and makes one mel frame per HOP samples. Frame k
+   is centred on sample k*HOP. The time of a sample comes from the sample
+   counter plus a slowly tracked offset to the monotonic clock. */
+static void *audio_thread(void *arg) {
+    (void)arg;
+    const char *sink = getenv("NXF_SINK") ? getenv("NXF_SINK") : "speakereq2x2";
+    char cmd[512];
+    snprintf(cmd, sizeof cmd,
+             "exec pw-record --raw --target '%s' -P '{ stream.capture.sink = true, node.name = nexxfield-capture, "
+             "media.role = Music }' --rate %d --channels 2 --format f32 --latency 20ms - 2>/dev/null", sink, SR);
+    static float ring[2048], win[NFFT], fr[NMEL], buf[512];
+    while (!g_quit) {
+        FILE *p = popen(cmd, "r");
+        if (!p) { sleep(2); continue; }
+        long n = 0, next = 0; double off = 0; int have_off = 0;
+        pthread_mutex_lock(&mel_mu); mel_count = 0; mel_epoch++; pthread_mutex_unlock(&mel_mu);
+        memset(ring, 0, sizeof ring);
+        while (!g_quit) {
+            size_t got = fread(buf, sizeof(float) * 2, 256, p);
+            if (got == 0) break;
+            double est = now_s() - (double)(n + (long)got) / SR;
+            if (!have_off) { off = est; have_off = 1; } else off += (est - off) * 0.01;
+            for (size_t i = 0; i < got; i++) {
+                ring[n & 2047] = 0.5f * (buf[2 * i] + buf[2 * i + 1]);
+                n++;
+                while (n >= next * HOP + NFFT / 2) {
+                    long s0 = next * HOP - NFFT / 2;
+                    for (int j = 0; j < NFFT; j++) win[j] = s0 + j < 0 ? 0.0f : ring[(s0 + j) & 2047];
+                    mel_frame(win, fr);
+                    pthread_mutex_lock(&mel_mu);
+                    memcpy(melring[next & (MELRING - 1)], fr, sizeof fr);
+                    mel_count = next + 1; mel_off = off;
+                    pthread_mutex_unlock(&mel_mu);
+                    next++;
+                }
+            }
+        }
+        pclose(p);
+        if (!g_quit) sleep(2);
+    }
+    return NULL;
+}
+
+/* peaks as in the reference code: logit > 0 and the maximum within +-3 */
+static int find_peaks(const float *lg, int n, int *out) {
+    int c = 0;
+    for (int i = 3; i < n - 3; i++) {
+        if (lg[i] <= 0) continue;
+        int top = 1;
+        for (int j = i - 3; j <= i + 3; j++) if (lg[j] > lg[i]) { top = 0; break; }
+        if (top && (c == 0 || i - out[c - 1] > 3)) out[c++] = i;
+    }
+    return c;
+}
+
+#define MAXPK 160
+typedef struct {
+    double pk[MAXPK]; int npk;        /* beat peaks of the last 12 s, frame numbers */
+    double dk[MAXPK]; int ndk;        /* downbeat peaks already counted */
+    double P, t0; long n0; int have;  /* grid: beat number n0 at frame t0, period P */
+    float vote[4]; float conf;
+} Track;
+
+static int add_peak(double *a, int *n, double v) {
+    for (int i = 0; i < *n; i++) if (fabs(a[i] - v) <= 2.0) return 0;
+    if (*n >= MAXPK) return 0;
+    int i = *n; while (i > 0 && a[i - 1] > v) { a[i] = a[i - 1]; i--; }
+    a[i] = v; (*n)++; return 1;
+}
+static void drop_old(double *a, int *n, double before) {
+    int k = 0; while (k < *n && a[k] < before) k++;
+    if (k) { memmove(a, a + k, (size_t)(*n - k) * sizeof(double)); *n -= k; }
+}
+static int cmp_d(const void *a, const void *b) { double x = *(const double *)a, y = *(const double *)b; return x < y ? -1 : x > y; }
+
+/* one model run: window ends at frame `end` (exclusive) */
+static void track_update(Track *T, const float *beat, const float *down, long end) {
+    int pb[BT], pd[BT];
+    int nb = find_peaks(beat, BT, pb), nd = find_peaks(down, BT, pd);
+    long start = end - BT;
+    for (int i = 0; i < nb; i++) add_peak(T->pk, &T->npk, (double)(start + pb[i]));
+    drop_old(T->pk, &T->npk, (double)(end - 600));
+    drop_old(T->dk, &T->ndk, (double)(end - 1000));
+    for (int i = 0; i < 4; i++) T->vote[i] *= 0.92f;
+    T->conf = 0;
+    if (T->npk < 10) { T->have = 0; return; }   /* too few beats in 12 s to trust a grid */
+    double iv[MAXPK]; int ni = 0;
+    for (int i = 1; i < T->npk; i++) { double d = T->pk[i] - T->pk[i - 1]; if (d >= 15 && d <= 50) iv[ni++] = d; }
+    if (ni < 4) { T->have = 0; return; }
+    qsort(iv, (size_t)ni, sizeof(double), cmp_d);
+    double P = iv[ni / 2], b = T->pk[0];
+    int inl = 0;
+    for (int it = 0; it < 3; it++) {             /* least squares on the peaks near the grid */
+        double sn = 0, st = 0, snn = 0, snt = 0; int c = 0; inl = 0;
+        for (int i = 0; i < T->npk; i++) {
+            double k = round((T->pk[i] - b) / P), r = T->pk[i] - (b + k * P);
+            if (fabs(r) > (it ? 2.0 : 3.5)) continue;
+            sn += k; st += T->pk[i]; snn += k * k; snt += k * T->pk[i]; c++; inl++;
+        }
+        double den = c * snn - sn * sn;
+        if (c < 5 || fabs(den) < 1e-9) { T->have = 0; return; }
+        P = (c * snt - sn * st) / den; b = (st - P * sn) / c;
+        if (P < 15 || P > 50) { T->have = 0; return; }
+    }
+    T->conf = (float)inl / (float)T->npk;
+    if (T->conf < 0.5f) { T->have = 0; return; }      /* too many peaks off the grid */
+    /* Keep the beat numbering continuous from one fit to the next. After
+       a loss the numbering starts again, so the old bar votes mean
+       nothing: they are cleared. */
+    long nn = 0;
+    if (T->have) nn = T->n0 + lround((b - T->t0) / T->P);
+    else { memset(T->vote, 0, sizeof T->vote); T->ndk = 0; }
+    T->P = P; T->t0 = b; T->n0 = nn; T->have = 1;
+    for (int i = 0; i < nd; i++) {
+        double d = (double)(start + pd[i]);
+        if (!add_peak(T->dk, &T->ndk, d)) continue;       /* counted in an earlier run */
+        double k = round((d - b) / P);
+        if (fabs(d - (b + k * P)) > 3.0) continue;        /* not on a beat */
+        long num = nn + (long)k;
+        T->vote[((num % 4) + 4) % 4] += 1.0f;
+    }
+}
+
+static void *beat_thread(void *arg) {
+    const char *path = (const char *)arg;
+    char fpath[512], ftmp[520];
+    snprintf(fpath, sizeof fpath, "%s/beat", g_dir); snprintf(ftmp, sizeof ftmp, "%s.new", fpath);
+    ov_model_t *model = NULL; ov_compiled_model_t *cm = NULL; ov_infer_request_t *req = NULL;
+    ov_tensor_t *tin = NULL; float *in = NULL; ov_partial_shape_t ps;
+    int64_t dims[3] = { 1, BT, NMEL };
+    const char *what = "read"; ov_status_e st;
+    double t0 = now_s();
+    if ((st = ov_core_read_model(g_core, path, NULL, &model))) goto fail;
+    what = "reshape";
+    if ((st = ov_partial_shape_create_static(3, dims, &ps))) goto fail;
+    if ((st = ov_model_reshape_single_input(model, ps))) goto fail;
+    what = "compile";
+    if ((st = ov_core_compile_model(g_core, model, g_dev, 0, &cm))) goto fail;
+    if ((st = ov_compiled_model_create_infer_request(cm, &req))) goto fail;
+    if ((st = ov_infer_request_get_input_tensor_by_index(req, 0, &tin))) goto fail;
+    if ((st = ov_tensor_data(tin, (void **)&in))) goto fail;
+    fprintf(stderr, "nexxfieldd: beat model on %s, window %d frames, ready in %.1f s\n", g_dev, BT, now_s() - t0);
+
+    static Track T; unsigned epoch = 0; double tlast = 0, tlog = now_s(), tsum = 0; int nrun = 0;
+    what = "infer";
+    while (!g_quit) {
+        double t = now_s();
+        pthread_mutex_lock(&mel_mu);
+        long end = mel_count; double off = mel_off; unsigned ep = mel_epoch;
+        int ready = end >= BT && t - tlast >= BEAT_EVERY;
+        if (ready) for (int i = 0; i < BT; i++) memcpy(in + (size_t)i * NMEL, melring[(end - BT + i) & (MELRING - 1)], NMEL * sizeof(float));
+        pthread_mutex_unlock(&mel_mu);
+        if (!ready) { usleep(20000); continue; }
+        if (ep != epoch) { memset(&T, 0, sizeof T); epoch = ep; }   /* capture restarted */
+        tlast = t;
+        if ((st = ov_infer_request_infer(req))) goto fail;
+        ov_tensor_t *tb, *td; float *b, *d;
+        if ((st = ov_infer_request_get_tensor(req, "beat", &tb))) goto fail;
+        if ((st = ov_infer_request_get_tensor(req, "downbeat", &td))) goto fail;
+        if ((st = ov_tensor_data(tb, (void **)&b))) goto fail;
+        if ((st = ov_tensor_data(td, (void **)&d))) goto fail;
+        double te = now_s(); tsum += te - t; nrun++;
+        track_update(&T, b, d, end);
+
+        float vs = T.vote[0] + T.vote[1] + T.vote[2] + T.vote[3]; int best = 0;
+        for (int i = 1; i < 4; i++) if (T.vote[i] > T.vote[best]) best = i;
+        float cbar = vs >= 3.0f ? T.vote[best] / vs : 0.0f;
+        FILE *f = fopen(ftmp, "w");
+        if (f) {
+            if (T.have) {
+                double m = floor(((double)end - T.t0) / T.P);        /* last grid beat in the window */
+                long num = T.n0 + (long)m;
+                int pos = cbar >= 0.55f ? (int)((((num - best) % 4) + 4) % 4) : -1;
+                fprintf(f, "%.4f %.5f %d %.2f %.2f %.3f\n", off + (T.t0 + m * T.P) * HOP / SR, T.P * HOP / SR, pos, T.conf, cbar, te);
+            } else
+                fprintf(f, "0 0 -1 0.00 0.00 %.3f\n", te);
+            fclose(f); rename(ftmp, fpath);
+        }
+        if (g_lograte && te - tlog >= 10.0) {
+            fprintf(stderr, "nexxfieldd: beat %.1f BPM, conf %.2f, %d peaks in 12 s, bar votes %.1f %.1f %.1f %.1f, %.0f ms per run\n",
+                    T.have ? 60.0 * SR / (T.P * HOP) : 0.0, T.conf, T.npk, T.vote[0], T.vote[1], T.vote[2], T.vote[3], 1000.0 * tsum / nrun);
+            tlog = te; tsum = 0; nrun = 0;
+        }
+    }
+    return NULL;
+fail:
+    fprintf(stderr, "nexxfieldd: beat part off (%s failed: %d, %s); the field continues\n", what, (int)st, ov_get_error_info(st));
+    unlink(fpath);
+    return NULL;
+}
+
 int main(int argc, char **argv) {
+    if (argc == 4 && !strcmp(argv[1], "--meltest")) {
+        /* self test: stereo f32 file at 22050 Hz in, log-mel frames out */
+        FILE *fi = fopen(argv[2], "rb"), *fo = fopen(argv[3], "wb");
+        if (!fi || !fo) return 1;
+        static float ring[2048], win[NFFT], fr[NMEL]; float b2[2]; long n = 0, next = 0;
+        mel_init();
+        while (fread(b2, sizeof b2, 1, fi) == 1) {
+            ring[n & 2047] = 0.5f * (b2[0] + b2[1]); n++;
+            while (n >= next * HOP + NFFT / 2) {
+                long s0 = next * HOP - NFFT / 2;
+                for (int j = 0; j < NFFT; j++) win[j] = s0 + j < 0 ? 0.0f : ring[(s0 + j) & 2047];
+                mel_frame(win, fr); fwrite(fr, sizeof fr, 1, fo); next++;
+            }
+        }
+        fclose(fo); return 0;
+    }
     if (argc < 2) { fprintf(stderr, "usage: nexxfieldd MODEL_PREFIX [DEVICE]\n"); return 2; }
     const char *dev = argc > 2 ? argv[2] : "MYRIAD";
     const char *dir = getenv("NXF_DIR") ? getenv("NXF_DIR") : "/run/nexxfield";
@@ -99,7 +398,7 @@ int main(int argc, char **argv) {
     /* the networks, one per layer */
     int NL = getenv("NXF_LAYERS") ? atoi(getenv("NXF_LAYERS")) : 3;
     if (NL < 1 || NL > MAXL) { fprintf(stderr, "nexxfieldd: NXF_LAYERS must be 1..%d\n", MAXL); _exit(1); }
-    ov_core_t *core; ov_infer_request_t *req[MAXL]; float *in[MAXL];
+    ov_core_t *core = NULL; ov_infer_request_t *req[MAXL]; float *in[MAXL];
     uint32_t W = 0, H = 0;
     CK(ov_core_create(&core));
     double t0 = now_s();
@@ -152,8 +451,18 @@ int main(int argc, char **argv) {
     if (sk < 0 || bind(sk, (struct sockaddr *)&sa, sizeof sa) < 0) { perror(spath); _exit(1); }
     chmod(spath, 0666);
 
+    /* beat and bar: only when a model file is given and present */
+    g_dir = dir; g_dev = dev; g_core = core; g_lograte = lograte;
+    const char *bm = getenv("NXF_BEAT_MODEL");
+    if (bm && access(bm, R_OK) == 0) {
+        pthread_t ta, tb;
+        mel_init();
+        pthread_create(&ta, NULL, audio_thread, NULL);
+        pthread_create(&tb, NULL, beat_thread, (void *)bm);
+    }
+
     struct { uint32_t magic; float f[NF]; } pk, last;
-    double tlog = now_s(), tsum = 0, tprev = 0; int nlog = 0;
+    double tlog = now_s(), tsum = 0, tprev = 0, tmax = 0; int nlog = 0;
     float sm[NF]; int have_sm = 0;                  /* smoothed audio values */
     /* time constants of the input smoothing, in seconds, per value:
        levels, beat pulse, bar, phrase, stereo difference, slow drift */
@@ -230,9 +539,10 @@ int main(int argc, char **argv) {
         __sync_synchronize();
         hd->seq++;                                   /* even: complete */
         tsum += tb - ta; nlog++;
+        if (tb - ta > tmax) tmax = tb - ta;
         if (lograte && tb - tlog >= 10.0) {
-            fprintf(stderr, "nexxfieldd: %.1f fields/s, %.1f ms each\n", nlog / (tb - tlog), 1000.0 * tsum / nlog);
-            tlog = tb; tsum = 0; nlog = 0;
+            fprintf(stderr, "nexxfieldd: %.1f fields/s, %.1f ms each, slowest %.0f ms\n", nlog / (tb - tlog), 1000.0 * tsum / nlog, 1000.0 * tmax);
+            tlog = tb; tsum = 0; nlog = 0; tmax = 0;
         }
     }
     unlink(spath);

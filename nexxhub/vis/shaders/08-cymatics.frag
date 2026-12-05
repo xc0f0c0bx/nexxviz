@@ -5,6 +5,8 @@
 // is drawn at the physical distance |f|/|∇f|, and the sand grain is advected
 // along the gradient as the plate vibrates. The v1 continuous warping,
 // phase shift, warm sand, sparkles and dark plate are preserved.
+// With the helper nexxfieldd each band layer is also bent by its own push
+// field from the Neural Compute Stick 2 (iField, iFieldOn).
 // nv:scale=0.65
 //
 vec3 hueShift(vec3 c, float a) {
@@ -46,6 +48,14 @@ vec3 nvChladniG(vec2 q, float n, float m, float ph) {
                 -m * PI * c1 * s2 + n * PI * c3 * s4);
 }
 
+/* one of the stacked push fields from the compute stick; layer 0 = low,
+   1 = mid, 2 = high (see 17-cymatics-stereo.frag) */
+vec2 nvPush(vec2 st, float layer) {
+    float rows = float(textureSize(iField, 0).y) / 3.0;
+    float v = (clamp(st.y, 0.5 / rows, 1.0 - 0.5 / rows) + layer) / 3.0;
+    return (texture(iField, vec2(st.x, v)).rg * 255.0 - 128.0) / 127.0;
+}
+
 void mainImage(out vec4 c, in vec2 p) {
     vec2 uv = (p - 0.5 * iResolution.xy) / iResolution.y;
     float t = iTime, bass = iLevel.x, mid = iLevel.y, treb = iLevel.z;
@@ -81,10 +91,19 @@ void mainImage(out vec4 c, in vec2 p) {
     float ph = (0.28 + 0.20 * gBend) * beat + 0.15 * gBend * sin(t * 0.10)
              + 0.16 * (e2 - 0.5);
 
-    vec3 G = nvChladniG(q, n, m, ph);
+    /* neural bending: each band layer is pushed by its own field from the
+       compute stick. Without the stick iFieldOn is 0 and the three layers
+       share the plain coordinates. */
+    vec2 st = p / iResolution.xy;
+    float kF = 0.26 / gZoom * iFieldOn;
+    vec2 q0 = q + kF * nvPush(st, 0.0);
+    vec2 q1 = q + kF * nvPush(st, 1.0);
+    vec2 q2 = q + kF * nvPush(st, 2.0);
+
+    vec3 G = nvChladniG(q0, n, m, ph);
     float f0 = G.x;
-    float f1 = nvChladni(q, n + 1.2 + 0.5 * mid + 0.25 * gBands, m + 1.0, -0.5 * ph);
-    float f2 = nvChladni(q, n + 2.5 + 0.20 * gBands, m + 1.5, 0.8 * ph + 0.4 * beat);
+    float f1 = nvChladni(q1, n + 1.2 + 0.5 * mid + 0.25 * gBands, m + 1.0, -0.5 * ph);
+    float f2 = nvChladni(q2, n + 2.5 + 0.20 * gBands, m + 1.5, 0.8 * ph + 0.4 * beat);
 
     /* band weights; higher modes ring after the beat */
     float env = exp(-phase * 3.2);
