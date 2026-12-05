@@ -15,6 +15,13 @@
  * To keep the bend calm, the audio values are smoothed before they reach
  * the networks and every new field is blended with the one before.
  *
+ * Zones: the helper keeps the fields of the last seconds. The picture is
+ * divided into rings around the centre; the centre shows the newest field
+ * and each ring further out shows the field from a little earlier, so a
+ * movement of the bend travels outward. The rings have soft borders,
+ * because a hard border would tear the picture. This costs the stick
+ * nothing: it only mixes fields that were already computed.
+ *
  * The helper is the only owner of the stick. It never blocks the visualizer:
  * the visualizer sends without waiting and reads the framebuffer when it
  * likes. Without packets the helper idles, the framebuffer gets old, and the
@@ -47,6 +54,9 @@
  *        loads MODEL_PREFIX0, MODEL_PREFIX1, ... (.xml/.bin)
  * environment: NXF_DIR (default /run/nexxfield), NXF_LAYERS (default 3),
  *              NXF_LOG=1 for a rate log,
+ *              NXF_ZONES (rings, default 4, 1 = off), NXF_ZONE_DELAY
+ *              (seconds between neighbouring rings, default 0.25),
+ *              NXF_ZONE_EDGE (flat share of a ring, default 0.15),
  *              NXF_BEAT_MODEL (ONNX file; unset or missing = no beat part),
  *              NXF_SINK (PipeWire sink to record, default speakereq2x2)
  */
@@ -71,6 +81,8 @@
 
 #define NF 12
 #define MAXL 3
+#define HIST 64             /* fields kept for the zones */
+#define MAXZ 6
 #define MAGIC_FB 0x4246584eu /* 'NXFB' */
 #define MAGIC_FE 0x4546584eu /* 'NXFE' */
 
@@ -426,6 +438,31 @@ int main(int argc, char **argv) {
     if (!acc) _exit(1);
     fprintf(stderr, "nexxfieldd: %s on %s, %d layers of %ux%u, ready in %.1f s\n", argv[1], dev, NL, W, H, now_s() - t0);
 
+    /* zones: per grid point its ring and how far it is into the next one */
+    int NZ = getenv("NXF_ZONES") ? atoi(getenv("NXF_ZONES")) : 4;
+    float zdelay = getenv("NXF_ZONE_DELAY") ? (float)atof(getenv("NXF_ZONE_DELAY")) : 0.25f;
+    /* share of a ring that is flat on each side of its border, 0 .. 0.45:
+       0 = the rings melt into each other, larger = more separate rings
+       but steeper borders (fold-over risk, see fieldtest.py) */
+    float zedge = getenv("NXF_ZONE_EDGE") ? (float)atof(getenv("NXF_ZONE_EDGE")) : 0.15f;
+    zedge = fminf(0.45f, fmaxf(0.0f, zedge));
+    if (NZ < 1) NZ = 1;
+    if (NZ > MAXZ) NZ = MAXZ;
+    size_t fsz = np * 2 * NL;
+    uint8_t *hist = malloc(HIST * fsz), *zi = malloc(np); float *zf = malloc(np * sizeof(float));
+    double htime[HIST]; int hpos = 0, hcount = 0;
+    if (!hist || !zi || !zf) _exit(1);
+    for (uint32_t j = 0; j < H; j++)
+        for (uint32_t i = 0; i < W; i++) {
+            float dx = (i + 0.5f) / W * 2.0f - 1.0f, dy = (j + 0.5f) / H * 2.0f - 1.0f;
+            float u = sqrtf((dx * dx + dy * dy) * 0.5f) * (float)(NZ - 1);   /* 0 centre .. NZ-1 corner */
+            float fl = floorf(u), fr = u - fl;
+            fr = fminf(1.0f, fmaxf(0.0f, (fr - zedge) / (1.0f - 2.0f * zedge)));   /* flat part, soft border */
+            fr = fr * fr * (3.0f - 2.0f * fr);
+            if (fl >= (float)(NZ - 1)) { fl = (float)(NZ - 1); fr = 0.0f; }
+            zi[j * W + i] = (uint8_t)fl; zf[j * W + i] = fr;
+        }
+
     /* the framebuffer */
     size_t fbsz = sizeof(FbHead) + np * 2 * NL;
     /* A new file under a temporary name, renamed into place when complete.
@@ -479,6 +516,7 @@ int main(int argc, char **argv) {
         }
         if (!got) continue;
         double ta = now_s();
+        if (have_sm && ta - tprev < 0.04) continue;   /* at most 25 fields per second */
         float dt = (float)(ta - tprev);
         int resume = !have_sm || dt > 1.0f;         /* first packet, or after a pause */
         tprev = ta;
@@ -527,11 +565,37 @@ int main(int argc, char **argv) {
                 a[2 * i + 1] += (y - a[2 * i + 1]) * kb;
             }
         }
+        /* the new field goes into the history */
+        if (resume) hcount = 0;
+        uint8_t *cur = hist + (size_t)hpos * fsz;
+        for (size_t i = 0; i < fsz; i++) {
+            float x = fminf(127.0f, fmaxf(-127.0f, acc[i] * 127.0f));
+            cur[i] = (uint8_t)(128 + (int)lrintf(x));
+        }
+        htime[hpos] = ta;
+        /* for each ring the newest field that is old enough */
+        const uint8_t *zsrc[MAXZ];
+        for (int z = 0; z < NZ; z++) {
+            int e = hpos;
+            for (int k = 0; k <= hcount && k < HIST; k++) {
+                e = (hpos - k + HIST) % HIST;
+                if (ta - htime[e] >= z * zdelay) break;
+            }
+            zsrc[z] = hist + (size_t)e * fsz;
+        }
+        hpos = (hpos + 1) % HIST;
+        if (hcount < HIST - 1) hcount++;
         hd->seq++;                                   /* odd: write in progress */
         __sync_synchronize();
-        for (size_t i = 0; i < np * 2 * NL; i++) {
-            float x = fminf(127.0f, fmaxf(-127.0f, acc[i] * 127.0f));
-            px[i] = (uint8_t)(128 + (int)lrintf(x));
+        if (NZ == 1) memcpy(px, cur, fsz);
+        else for (int l = 0; l < NL; l++) {
+            size_t o = (size_t)l * np * 2;
+            for (size_t i = 0; i < np; i++) {
+                int z = zi[i], z2 = z + 1 < NZ ? z + 1 : z; float f = zf[i];
+                const uint8_t *a = zsrc[z] + o + 2 * i, *b = zsrc[z2] + o + 2 * i;
+                px[o + 2 * i] = (uint8_t)lrintf(a[0] + (b[0] - a[0]) * f);
+                px[o + 2 * i + 1] = (uint8_t)lrintf(a[1] + (b[1] - a[1]) * f);
+            }
         }
         double tb = now_s();
         hd->t_ms = (uint64_t)(tb * 1000.0);
